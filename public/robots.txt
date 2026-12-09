@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /super-admin
+Disallow: /formateur
+Disallow: /etudiant
+Disallow: /lms
+
+Sitemap: /sitemap.xml

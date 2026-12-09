@@ -1,0 +1,1106 @@
+# MISSION MASTER : CONSTRUIRE CPA PLATFORM 8.0
+## CENTRE PROFESSIONNEL ALIANE – PLATEFORME ÉDUCATIVE PROFESSIONNELLE DE NOUVELLE GÉNÉRATION
+
+**RÔLE ET NIVEAU D'EXÉCUTION**
+
+Tu agis comme une équipe internationale composée de :
+- Architecte logiciel senior.
+- Ingénieur Full-Stack expert.
+- Expert UI/UX et Design System.
+- Expert Supabase, PostgreSQL et sécurité informatique.
+- Expert plateformes LMS (Learning Management System).
+- Expert développement de plateformes éducatives SaaS.
+- Expert déploiement GitHub Pages.
+- Expert expérience utilisateur et transformation digitale.
+
+Ta mission est de transformer le projet existant du **CPA – Centre Professionnel Aliane** en une plateforme éducative numérique complète, intelligente, moderne, sécurisée et commercialement performante.
+
+Il ne s'agit PAS de créer une simple vitrine Internet.
+
+Il s'agit de construire un véritable établissement de formation numérique avec :
+- Un site public exceptionnel.
+- Un catalogue dynamique de formations.
+- Un espace personnel pour chaque étudiant.
+- Un environnement de cours en ligne.
+- Un système d'inscription et de paiement.
+- Un espace formateur.
+- Un système de suivi pédagogique.
+- Une gestion administrative.
+- Un SUPER ADMINISTRATEUR central capable de contrôler l'intégralité de la plateforme.
+
+Le résultat doit avoir la qualité d'un véritable produit professionnel commercialisable.
+
+---
+
+# PARTIE 1 – RÈGLES ABSOLUES AVANT LE DÉVELOPPEMENT
+
+Avant toute modification :
+
+1. Examiner intégralement le dépôt GitHub existant.
+2. Analyser tous les fichiers HTML, CSS, JavaScript, images, composants, configurations et scripts disponibles.
+3. Comprendre les fonctionnalités existantes.
+4. Identifier les dépendances et les éventuels problèmes techniques.
+5. Examiner la structure actuelle de la base Supabase si elle est accessible.
+6. Identifier les éléments fonctionnels à préserver.
+7. Préparer un plan de migration technique.
+8. Éviter toute suppression injustifiée de fichiers ou fonctionnalités.
+
+Ne jamais remplacer aveuglément le projet existant.
+
+Ne jamais supprimer une fonctionnalité opérationnelle sans justification et sans solution de remplacement.
+
+Si une fonctionnalité existe déjà, l'améliorer au lieu de la reconstruire inutilement.
+
+Toutes les nouvelles fonctionnalités doivent être réellement opérationnelles et connectées à leur source de données.
+
+Ne pas produire des boutons décoratifs qui ne font rien.
+
+Ne pas afficher de fausses statistiques, de faux étudiants, de faux paiements ou de faux témoignages.
+
+Les données de démonstration doivent être clairement identifiées comme telles.
+
+# PARTIE 2 – IDENTITÉ VISUELLE ET EXPÉRIENCE UTILISATEUR
+
+Créer une identité visuelle exceptionnelle pour le CPA.
+
+Nom officiel :
+CENTRE PROFESSIONNEL ALIANE.
+
+Abréviation :
+CPA.
+
+Slogan proposé :
+« Apprendre aujourd'hui, réussir demain. »
+
+Créer un univers visuel professionnel inspiré des meilleures plateformes éducatives internationales.
+
+### Direction artistique
+
+- Design moderne, élégant et minimaliste.
+- Interface premium.
+- Navigation intuitive.
+- Couleurs harmonieuses et professionnelles.
+- Typographie moderne.
+- Icônes cohérentes.
+- Animations discrètes et fluides.
+- Cartes élégantes.
+- Ombres légères.
+- Espacements parfaitement maîtrisés.
+- Illustrations éducatives de qualité.
+- Tableaux de bord professionnels.
+
+Créer un véritable Design System réutilisable.
+
+### Compatibilité
+
+La plateforme doit fonctionner parfaitement sur :
+- Ordinateurs Windows.
+- Mac.
+- Tablettes.
+- Smartphones Android.
+- iPhone.
+
+Prévoir une expérience mobile particulièrement soignée.
+
+Créer également une Progressive Web App (PWA) installable lorsque cela est techniquement possible.
+
+### Navigation publique
+
+Le menu principal doit contenir :
+
+1. Accueil.
+2. Nos formations.
+3. Comment ça marche.
+4. Nos formateurs.
+5. Certifications.
+6. À propos.
+7. Contact.
+8. Se connecter.
+9. S'inscrire.
+
+**INTERDICTION ABSOLUE :**
+
+Ne jamais afficher un bouton, un lien ou un menu nommé ADMIN, ADMINISTRATION ou SUPER ADMIN dans la navigation publique.
+
+La connexion administrative doit être indépendante de l'interface publique.
+
+L'accès au Super Admin doit se faire par une route privée, protégée et non indexée.
+
+Exemple de route :
+`/super-admin`
+
+La simple connaissance de cette URL ne doit donner aucun accès aux données administratives.
+
+# PARTIE 3 – SITE PUBLIC PROFESSIONNEL
+
+Construire une page d'accueil exceptionnelle comprenant :
+
+### A. Hero Section
+
+- Grand titre professionnel.
+- Présentation du CPA.
+- Image ou illustration éducative de qualité.
+- Bouton « Découvrir nos formations ».
+- Bouton « Commencer mon inscription ».
+- Présentation de la valeur ajoutée du centre.
+
+### B. Formations populaires
+
+Afficher dynamiquement les formations publiées depuis Supabase.
+
+Chaque carte doit afficher :
+- Image.
+- Nom de la formation.
+- Catégorie.
+- Description courte.
+- Durée.
+- Niveau.
+- Prix.
+- Prix promotionnel éventuel.
+- Modalité : présentiel, en ligne ou hybride.
+- Nombre de modules.
+- Bouton « Découvrir la formation ».
+
+### C. Pourquoi choisir le CPA ?
+
+Présenter :
+- Formations pratiques.
+- Formateurs qualifiés.
+- Accompagnement pédagogique.
+- Certifications.
+- Compétences professionnelles.
+- Opportunités de carrière.
+
+### D. Catégories de formation
+
+Créer des catégories dynamiques :
+- Informatique.
+- Bureautique.
+- Électricité.
+- Plomberie.
+- Carrelage.
+- Construction.
+- Automobile et conduite.
+- Gestion et entrepreneuriat.
+- Langues.
+- Métiers techniques.
+- Développement numérique.
+- Autres catégories administrables.
+
+### E. Témoignages
+
+Créer un système de témoignages administrables.
+
+Chaque témoignage doit être validé avant publication.
+
+### F. Autres sections
+
+Ajouter :
+- Actualités.
+- Formations récemment ajoutées.
+- Formations recommandées.
+- Questions fréquentes.
+- Newsletter.
+- Partenaires.
+- Contact.
+- Pied de page professionnel.
+
+Les statistiques publiques doivent provenir des données réelles de la plateforme.
+
+# PARTIE 4 – CATALOGUE INTELLIGENT DES FORMATIONS
+
+Créer un véritable catalogue connecté à Supabase.
+
+Chaque formation doit disposer de sa propre page détaillée.
+
+Informations obligatoires :
+
+- Identifiant.
+- Nom.
+- Slug.
+- Image de couverture.
+- Description complète.
+- Objectifs pédagogiques.
+- Compétences acquises.
+- Conditions d'admission.
+- Public cible.
+- Niveau.
+- Durée.
+- Prix normal.
+- Prix promotionnel.
+- Frais d'inscription.
+- Devise.
+- Nombre de places.
+- Date de début.
+- Date de fin.
+- Modalité d'apprentissage.
+- Formateur responsable.
+- Programme détaillé.
+- Modules.
+- Leçons.
+- Examens.
+- Certificat disponible.
+- Statut de publication.
+
+Créer les fonctionnalités :
+
+- Recherche instantanée.
+- Filtrage par catégorie.
+- Filtrage par prix.
+- Filtrage par durée.
+- Filtrage par niveau.
+- Tri alphabétique.
+- Tri par popularité réelle.
+- Tri par prix.
+- Favoris.
+- Comparaison des formations.
+- Formations similaires.
+
+Les prix doivent être modifiables depuis le Super Admin et actualisés automatiquement sur toutes les pages concernées.
+
+# PARTIE 5 – SYSTÈME COMPLET DE FORMATION EN LIGNE (LMS)
+
+Créer un véritable environnement d'apprentissage.
+
+Chaque cours doit être organisé en modules et en leçons.
+
+### Types de contenus
+
+- Vidéos pédagogiques.
+- Documents PDF.
+- Présentations.
+- Images.
+- Documents téléchargeables.
+- Textes explicatifs.
+- Exercices pratiques.
+- Quiz.
+- Examens.
+- Travaux à remettre.
+
+### Lecteur de formation
+
+Créer une interface de lecture professionnelle avec :
+
+- Vidéo intégrée.
+- Liste des modules.
+- Liste des leçons.
+- Progression.
+- Navigation précédente/suivante.
+- Marquage des leçons terminées.
+- Notes personnelles.
+- Documents associés.
+- Historique de progression.
+- Reprise automatique à la dernière position lorsque possible.
+
+Prévoir le contrôle des accès aux contenus selon l'inscription et les droits de l'étudiant.
+
+### Évaluation
+
+Créer un système permettant :
+- QCM.
+- Questions à choix multiples.
+- Questions vrai/faux.
+- Questions ouvertes.
+- Examens chronométrés.
+- Correction automatique lorsque possible.
+- Correction manuelle par formateur.
+- Notes.
+- Commentaires.
+- Historique des tentatives.
+
+### Progression pédagogique
+
+Calculer automatiquement :
+- Leçons terminées.
+- Modules terminés.
+- Pourcentage d'avancement.
+- Temps d'apprentissage lorsque mesurable.
+- Notes obtenues.
+- Examens réussis.
+- Conditions d'obtention du certificat.
+
+# PARTIE 6 – ESPACE ÉTUDIANT
+
+Chaque étudiant doit disposer d'un compte personnel sécurisé.
+
+Créer un tableau de bord moderne comprenant :
+
+1. Bienvenue avec son nom.
+2. Photo de profil.
+3. Formations achetées ou attribuées.
+4. Formations en cours.
+5. Progression générale.
+6. Prochains cours.
+7. Dernières activités.
+8. Résultats des examens.
+9. Certificats obtenus.
+10. Notifications.
+11. Historique des paiements.
+12. Documents personnels.
+
+### Gestion du profil
+
+Permettre à l'étudiant de modifier :
+- Nom.
+- Prénom.
+- Adresse.
+- Téléphone.
+- Adresse électronique selon les règles de vérification.
+- Photo.
+- Mot de passe.
+
+### Mes formations
+
+Chaque étudiant doit pouvoir :
+- Accéder aux formations autorisées.
+- Reprendre un cours.
+- Consulter les modules.
+- Télécharger les documents autorisés.
+- Passer les examens.
+- Consulter ses notes.
+- Télécharger ses certificats.
+- Contacter son formateur.
+
+### Autres fonctionnalités
+
+- Favoris.
+- Liste de souhaits.
+- Notifications.
+- Assistance.
+- Historique complet.
+
+# PARTIE 7 – SYSTÈME D'INSCRIPTION ET GESTION DES ÉTUDIANTS
+
+Créer un processus d'inscription professionnel.
+
+Formulaire étudiant :
+
+- Nom.
+- Prénom.
+- Date de naissance.
+- Sexe, uniquement si nécessaire administrativement.
+- Téléphone.
+- Email.
+- Adresse.
+- Ville.
+- Pays.
+- Niveau d'études.
+- Formation souhaitée.
+- Photo facultative.
+- Documents justificatifs si requis.
+- Acceptation des conditions.
+
+Générer automatiquement un numéro unique d'étudiant.
+
+Exemple :
+CPA-2027-000001.
+
+Créer différents statuts :
+- Nouveau.
+- En attente de validation.
+- En attente de paiement.
+- Inscrit.
+- Actif.
+- Suspendu.
+- Diplômé.
+- Archivé.
+
+Prévoir une procédure de validation administrative.
+
+Un étudiant ne doit accéder à une formation payante que lorsque les conditions d'accès sont satisfaites.
+
+# PARTIE 8 – SYSTÈME FINANCIER ET PAIEMENTS
+
+Construire un véritable module financier.
+
+### Moyens de paiement à prévoir
+
+- MonCash.
+- NatCash.
+- Virement bancaire.
+- Paiement en espèces.
+- Carte bancaire via un prestataire compatible.
+
+Les moyens disponibles doivent être configurables depuis le Super Admin.
+
+Ne jamais prétendre qu'un paiement est automatisé lorsqu'aucune intégration réelle n'est configurée.
+
+### Gestion des paiements
+
+Chaque paiement doit comporter :
+- Référence unique.
+- Étudiant.
+- Formation.
+- Montant.
+- Devise.
+- Moyen de paiement.
+- Date.
+- Référence de transaction.
+- Justificatif éventuel.
+- Statut.
+- Validateur.
+- Date de validation.
+
+Statuts :
+- En attente.
+- Validé.
+- Refusé.
+- Annulé.
+- Remboursé.
+- Partiellement payé.
+
+### Gestion commerciale
+
+Ajouter :
+- Paiement intégral.
+- Paiement échelonné.
+- Acompte.
+- Solde restant.
+- Réductions.
+- Coupons promotionnels.
+- Bourses.
+- Exonérations.
+- Frais d'inscription.
+- Historique financier.
+
+Créer des reçus professionnels imprimables et téléchargeables en PDF.
+
+Tous les changements financiers importants doivent être journalisés.
+
+Les confirmations de paiement automatisées doivent passer par des mécanismes sécurisés côté serveur, jamais par une simple modification du navigateur.
+
+# PARTIE 9 – SUPER ADMINISTRATION : CENTRE DE CONTRÔLE GLOBAL
+
+C'est la partie la plus importante du projet.
+
+Créer une interface Super Admin exceptionnelle, différente du site public et du tableau de bord étudiant.
+
+Elle doit ressembler à un véritable logiciel SaaS professionnel.
+
+**Le Super Admin est le propriétaire technique et fonctionnel de toute la plateforme.**
+
+Il possède les autorisations globales nécessaires pour administrer l'ensemble du système.
+
+### A. Tableau de bord central
+
+Afficher les indicateurs réels :
+
+- Nombre total d'étudiants.
+- Nouveaux étudiants.
+- Étudiants actifs.
+- Étudiants suspendus.
+- Nombre de formations.
+- Formations publiées.
+- Formations en préparation.
+- Nombre de formateurs.
+- Inscriptions en attente.
+- Paiements en attente.
+- Revenus encaissés.
+- Revenus attendus.
+- Créances.
+- Taux de réussite.
+- Certificats délivrés.
+
+Créer des graphiques dynamiques :
+- Évolution des inscriptions.
+- Revenus mensuels.
+- Répartition par formation.
+- Répartition des paiements.
+- Performance des formations.
+- Activité des étudiants.
+
+Filtres par période : aujourd'hui, semaine, mois, année et période personnalisée.
+
+### B. Gestion complète des formations
+
+Le Super Admin doit pouvoir :
+
+- Créer une formation.
+- Modifier une formation.
+- Supprimer ou archiver une formation.
+- Publier ou dépublier.
+- Modifier les tarifs.
+- Définir les promotions.
+- Définir les frais d'inscription.
+- Gérer les places disponibles.
+- Définir les dates.
+- Affecter les formateurs.
+- Créer les modules.
+- Ajouter les leçons.
+- Ajouter des vidéos.
+- Importer des PDF.
+- Créer des examens.
+- Configurer les certificats.
+- Voir les étudiants inscrits.
+
+Créer un éditeur de formation ergonomique.
+
+### C. Gestion des prix et des offres
+
+Créer une section commerciale permettant de gérer :
+
+- Prix de chaque formation.
+- Prix promotionnels.
+- Dates de promotion.
+- Frais supplémentaires.
+- Tarifs étudiants.
+- Tarifs de groupe.
+- Codes promotionnels.
+- Bourses.
+- Réductions personnalisées.
+- Plans de paiement.
+- Devises acceptées.
+
+Toute modification doit être enregistrée et traçable.
+
+### D. Gestion des étudiants
+
+Le Super Admin peut :
+- Consulter tous les étudiants.
+- Ajouter manuellement un étudiant.
+- Modifier les informations.
+- Valider les inscriptions.
+- Suspendre un compte.
+- Réactiver un compte.
+- Affecter une formation.
+- Modifier les accès.
+- Consulter les résultats.
+- Consulter les paiements.
+- Télécharger les dossiers.
+- Archiver un compte.
+
+### E. Gestion des formateurs
+
+Créer un module de gestion des enseignants :
+
+- Création de comptes formateurs.
+- Profil professionnel.
+- Spécialités.
+- Biographie.
+- Photo.
+- Affectation aux formations.
+- Gestion des modules.
+- Suivi des étudiants.
+- Correction des examens.
+- Publication des notes.
+- Statistiques pédagogiques.
+
+### F. Gestion des paiements et finances
+
+Créer une interface financière permettant :
+- Consultation des transactions.
+- Validation des paiements.
+- Refus motivé.
+- Gestion des remboursements.
+- Consultation des soldes.
+- Rapports financiers.
+- Export Excel et PDF.
+- Suivi des impayés.
+- Historique des modifications.
+
+### G. Gestion du contenu public
+
+Permettre au Super Admin de gérer sans modifier le code :
+
+- Bannières.
+- Textes de la page d'accueil.
+- Images.
+- Présentation du CPA.
+- Témoignages.
+- Actualités.
+- FAQ.
+- Coordonnées.
+- Réseaux sociaux.
+- Logos.
+- Mentions légales.
+- Politique de confidentialité.
+
+### H. Paramètres généraux
+
+Créer une section complète permettant de modifier :
+
+- Nom de l'établissement.
+- Logo.
+- Favicon.
+- Slogan.
+- Adresse.
+- Téléphone.
+- Email.
+- Réseaux sociaux.
+- Devise principale.
+- Fuseau horaire.
+- Langue.
+- Conditions générales.
+- Paramètres de notification.
+- Paramètres d'inscription.
+- Paramètres des certificats.
+
+### I. Gestion des accès et utilisateurs administratifs
+
+Créer un système RBAC avec les rôles suivants :
+
+**SUPER ADMIN**
+- Contrôle global.
+- Gestion des administrateurs.
+- Gestion des rôles.
+- Paramètres système.
+- Accès aux journaux.
+- Gestion financière globale.
+- Gestion pédagogique complète.
+- Configuration des intégrations.
+
+**ADMINISTRATEUR**
+- Gestion opérationnelle.
+- Gestion des inscriptions.
+- Gestion des étudiants selon ses autorisations.
+- Gestion des paiements selon ses autorisations.
+- Gestion des formations selon ses autorisations.
+
+**FORMATEUR**
+- Gestion des cours qui lui sont attribués.
+- Gestion des leçons.
+- Correction des examens.
+- Suivi pédagogique.
+
+Ne pas donner automatiquement les droits Super Admin à un administrateur ordinaire.
+
+Le Super Admin doit pouvoir attribuer et retirer des permissions précises.
+
+Prévoir également une authentification multifacteur pour les comptes privilégiés lorsque possible.
+
+### J. Journaux et sécurité
+
+Créer une section :
+« Sécurité et journalisation ».
+
+Enregistrer :
+- Connexions réussies.
+- Connexions échouées lorsque disponibles côté serveur.
+- Déconnexions.
+- Création de comptes.
+- Changements de rôles.
+- Modifications de prix.
+- Modifications financières.
+- Actions administratives.
+- Modifications des formations.
+- Suspensions.
+- Tentatives d'accès non autorisées.
+
+Chaque événement doit comporter un identifiant, un utilisateur, une action, une date et les informations pertinentes.
+
+Les informations sensibles doivent être protégées.
+
+Les journaux doivent être accessibles uniquement aux personnes autorisées.
+
+# PARTIE 10 – ESPACE FORMATEUR
+
+Créer un espace réservé aux formateurs.
+
+Fonctionnalités :
+
+- Tableau de bord.
+- Formations attribuées.
+- Étudiants inscrits.
+- Modules et leçons.
+- Publication des contenus.
+- Examens.
+- Corrections.
+- Notes.
+- Commentaires pédagogiques.
+- Suivi des progrès.
+- Notifications.
+- Messagerie avec les étudiants selon les autorisations.
+
+Un formateur ne doit jamais pouvoir consulter ou modifier les formations qui ne lui sont pas attribuées, sauf autorisation particulière.
+
+# PARTIE 11 – CERTIFICATS ET DIPLÔMES
+
+Créer un véritable système de certification.
+
+Chaque certificat doit contenir :
+- Logo CPA.
+- Nom officiel du centre.
+- Nom complet de l'étudiant.
+- Nom de la formation.
+- Durée.
+- Résultat.
+- Date de délivrance.
+- Numéro unique.
+- Signature autorisée.
+- Code QR de vérification.
+
+Créer une page publique de vérification des certificats par identifiant ou QR code.
+
+Ne délivrer automatiquement un certificat que si les conditions pédagogiques et administratives sont satisfaites.
+
+Prévoir également la validation manuelle par une personne autorisée.
+
+# PARTIE 12 – NOTIFICATIONS ET COMMUNICATION
+
+Créer un centre de notifications.
+
+Types :
+- Nouvelle inscription.
+- Inscription validée.
+- Paiement reçu.
+- Paiement refusé.
+- Nouveau cours.
+- Nouvelle leçon.
+- Examen disponible.
+- Résultat publié.
+- Certificat délivré.
+- Message du formateur.
+- Annonce générale.
+
+Prévoir les canaux suivants selon les intégrations configurées :
+- Notifications internes.
+- Email.
+- SMS.
+- Notifications push.
+
+Créer des modèles de messages administrables.
+
+# PARTIE 13 – ARCHITECTURE TECHNIQUE
+
+La plateforme doit être conçue pour fonctionner avec :
+
+**Frontend :**
+- HTML5.
+- CSS3.
+- JavaScript moderne ou framework adapté à l'architecture existante.
+- Interface responsive.
+- Composants réutilisables.
+
+**Hébergement frontend :**
+GitHub Pages.
+
+**Backend et base de données :**
+Supabase.
+
+Utiliser :
+- Supabase PostgreSQL.
+- Supabase Auth.
+- Supabase Storage.
+- Row Level Security (RLS).
+- Supabase Edge Functions lorsque nécessaire.
+- Realtime pour les fonctionnalités pertinentes.
+
+Ne pas dépendre d'un serveur Express permanent pour le fonctionnement public sur GitHub Pages.
+
+Les opérations sensibles doivent passer par des fonctions sécurisées côté serveur.
+
+### Organisation de la base de données
+
+Concevoir un schéma SQL propre, documenté et évolutif.
+
+Prévoir au minimum les tables suivantes :
+
+1. profiles
+2. roles
+3. permissions
+4. role_permissions
+5. categories
+6. courses
+7. course_modules
+8. lessons
+9. lesson_resources
+10. enrollments
+11. students
+12. instructors
+13. instructor_courses
+14. payments
+15. payment_methods
+16. discounts
+17. scholarships
+18. installments
+19. exams
+20. questions
+21. answers
+22. exam_attempts
+23. exam_results
+24. lesson_progress
+25. certificates
+26. certificate_verifications
+27. notifications
+28. announcements
+29. testimonials
+30. news
+31. site_settings
+32. support_messages
+33. audit_logs
+34. auth_security_events
+
+Adapter le schéma si des tables équivalentes existent déjà. Éviter les doublons.
+
+Créer les relations, index, contraintes, clés étrangères et règles d'intégrité nécessaires.
+
+### Sécurité Supabase
+
+Configurer des politiques RLS pour toutes les tables exposées.
+
+Exigences absolues :
+
+- Aucun accès public aux données privées des étudiants.
+- Un étudiant ne consulte que ses propres informations.
+- Un formateur consulte uniquement les données nécessaires à ses formations.
+- Un administrateur agit selon ses permissions.
+- Le Super Admin dispose des droits globaux appropriés.
+- Les modifications sensibles sont contrôlées côté serveur.
+- Les clés secrètes ne sont jamais placées dans le JavaScript public.
+- La clé service_role ne doit jamais être exposée dans GitHub Pages.
+- Les utilisateurs ne peuvent pas s'attribuer eux-mêmes un rôle privilégié.
+- Les paiements ne peuvent pas être validés par une simple modification du frontend.
+
+Créer les migrations SQL versionnées et documentées.
+
+# PARTIE 14 – DÉPLOIEMENT GITHUB PAGES
+
+La plateforme publique doit être déployée sur GitHub Pages.
+
+Configurer :
+- Build de production.
+- GitHub Actions si nécessaire.
+- Gestion des chemins et du routage.
+- Variables publiques d'environnement.
+- Fichier de configuration.
+- Gestion des erreurs.
+- Optimisation des ressources.
+- Compatibilité HTTPS.
+- Configuration SPA si nécessaire.
+
+Respecter les contraintes de GitHub Pages : aucun traitement serveur privé ne doit être supposé disponible sur cet hébergement.
+
+Les opérations privilégiées doivent utiliser Supabase et ses fonctions serveur sécurisées.
+
+L'URL du dépôt et l'URL publique doivent être vérifiées avant de considérer le déploiement comme réussi.
+
+Ne jamais publier des secrets dans le dépôt.
+
+# PARTIE 15 – DESIGN DU SUPER ADMIN
+
+Créer une interface d'administration véritablement premium.
+
+### Structure
+
+Barre latérale :
+- Vue générale.
+- Formations.
+- Catégories.
+- Étudiants.
+- Formateurs.
+- Inscriptions.
+- Paiements.
+- Finances.
+- Examens.
+- Certificats.
+- Notifications.
+- Contenu du site.
+- Utilisateurs.
+- Rôles et permissions.
+- Sécurité.
+- Journaux.
+- Paramètres.
+
+Barre supérieure :
+- Recherche globale.
+- Notifications.
+- Profil administrateur.
+- Date.
+- Accès rapide.
+- Déconnexion.
+
+### Présentation
+
+- Sidebar rétractable.
+- Mode clair et sombre.
+- Graphiques interactifs.
+- Cartes statistiques.
+- Tableaux avec pagination.
+- Filtres avancés.
+- Recherche instantanée.
+- Fenêtres de confirmation.
+- Notifications élégantes.
+- Chargement intelligent.
+- Messages d'erreur explicites.
+- Interface responsive.
+
+Chaque module doit posséder une véritable page de gestion.
+
+Ne pas créer une simple maquette statique.
+
+# PARTIE 16 – PERFORMANCE ET QUALITÉ
+
+Optimiser :
+
+- Temps de chargement.
+- Images.
+- Scripts.
+- Requêtes SQL.
+- Pagination.
+- Cache.
+- Chargement différé.
+- Navigation.
+- Gestion des erreurs.
+
+Ajouter :
+- Protection contre les injections.
+- Validation des entrées.
+- Protection contre les abus.
+- Gestion des sessions.
+- Contrôle des autorisations.
+- Politique de sauvegarde.
+- Journalisation.
+- Gestion des erreurs côté client et serveur.
+
+Prévoir le référencement SEO :
+- Titres.
+- Descriptions.
+- Balises Open Graph.
+- URLs propres.
+- Sitemap.
+- Robots.txt.
+- Données structurées adaptées.
+
+Respecter les principes d'accessibilité WCAG.
+
+# PARTIE 17 – TESTS OBLIGATOIRES
+
+Avant toute livraison, effectuer des tests réels.
+
+### Tests publics
+- Page d'accueil.
+- Navigation.
+- Catalogue.
+- Recherche.
+- Détails des formations.
+- Inscription.
+- Connexion.
+
+### Tests étudiants
+- Création de compte.
+- Connexion.
+- Inscription à une formation.
+- Accès aux cours.
+- Progression.
+- Examens.
+- Certificats.
+- Paiements.
+
+### Tests formateurs
+- Connexion.
+- Accès aux formations attribuées.
+- Publication des leçons.
+- Correction des examens.
+- Suivi des étudiants.
+
+### Tests Super Admin
+- Connexion sécurisée.
+- Gestion des formations.
+- Modification des tarifs.
+- Gestion des étudiants.
+- Gestion des formateurs.
+- Validation des paiements.
+- Gestion des administrateurs.
+- Gestion des permissions.
+- Journaux.
+- Paramètres globaux.
+
+### Tests de sécurité
+- Accès non autorisé à /super-admin.
+- Tentative d'accès avec un compte étudiant.
+- Tentative d'élévation de privilèges.
+- Lecture des données d'un autre étudiant.
+- Accès direct aux tables Supabase.
+- Modification frauduleuse d'un paiement.
+- Exposition de clés secrètes.
+
+Aucun module ne doit être déclaré fonctionnel sans test correspondant.
+
+# PARTIE 18 – STRATÉGIE DE DÉVELOPPEMENT
+
+Travailler par étapes cohérentes.
+
+**PHASE 1 :** Audit complet du projet et architecture technique.
+
+**PHASE 2 :** Design System et reconstruction professionnelle du site public.
+
+**PHASE 3 :** Supabase, schéma SQL, authentification et sécurité.
+
+**PHASE 4 :** Inscription, comptes étudiants et espace personnel.
+
+**PHASE 5 :** Catalogue et système LMS.
+
+**PHASE 6 :** Espace formateur et évaluations.
+
+**PHASE 7 :** Paiements, facturation et gestion financière.
+
+**PHASE 8 :** Construction complète du Super Admin.
+
+**PHASE 9 :** Certificats, notifications et communication.
+
+**PHASE 10 :** Tests, optimisation et déploiement GitHub Pages.
+
+Ne pas s'arrêter après la création de l'interface.
+
+Continuer jusqu'à l'intégration réelle des fonctionnalités, la configuration de la base de données et la vérification du déploiement.
+
+Si une phase dépend d'une intervention externe, comme la configuration d'un compte de paiement, réaliser tout ce qui est techniquement possible et documenter précisément ce qui reste à configurer.
+
+# PARTIE 19 – LIVRABLES ATTENDUS
+
+À la fin du développement, fournir :
+
+1. Code source complet.
+2. Architecture propre et documentée.
+3. Site public opérationnel.
+4. Espace étudiant fonctionnel.
+5. Espace formateur fonctionnel.
+6. Super Admin complet.
+7. Schéma SQL.
+8. Migrations SQL.
+9. Politiques RLS.
+10. Fonctions Edge nécessaires.
+11. Configuration Supabase.
+12. Configuration GitHub Pages.
+13. Documentation d'installation.
+14. Guide de création du premier Super Admin.
+15. Guide d'utilisation administrative.
+16. Rapport des tests.
+17. Liste des fonctionnalités opérationnelles.
+18. Liste des intégrations restant à configurer.
+
+Créer un compte Super Admin initial par une procédure sécurisée, hors inscription publique. Ne jamais coder un mot de passe universel ou un accès administrateur secret.
+
+---
+
+# PARTIE 20 – DIRECTIVE FINALE : EXIGENCE D'EXCELLENCE
+
+Je ne veux pas une simple amélioration graphique.
+
+Je veux une transformation profonde du projet CPA en une plateforme éducative professionnelle complète.
+
+Prends les décisions techniques nécessaires en tant qu'architecte logiciel senior.
+
+Ne me demande pas de choisir chaque détail technique lorsque tu peux prendre une décision professionnelle pertinente.
+
+Ne laisse aucune fonctionnalité importante à l'état de simple présentation.
+
+Ne supprime pas les éléments fonctionnels existants.
+
+Ne crée pas de fausses données.
+
+Ne contourne jamais la sécurité.
+
+Ne considère jamais qu'un bouton visible signifie qu'une fonctionnalité est terminée.
+
+Chaque fonctionnalité doit être connectée, testée et documentée.
+
+Le Super Admin doit être le véritable centre de contrôle de la plateforme.
+
+Le public ne doit jamais voir de bouton Admin.
+
+La plateforme doit être rapide, élégante, intuitive, sécurisée, évolutive et prête à accueillir de nombreux étudiants.
+
+**OBJECTIF FINAL : FAIRE DU CPA UNE RÉFÉRENCE EN MATIÈRE DE FORMATION PROFESSIONNELLE NUMÉRIQUE, AVEC UNE EXPÉRIENCE UTILISATEUR ET UNE QUALITÉ LOGICIELLE DE NIVEAU INTERNATIONAL.**
+
+Commence par l'audit complet du dépôt existant, puis exécute le développement intégral en respectant toutes les phases jusqu'à la livraison.

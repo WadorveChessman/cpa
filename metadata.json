@@ -1,0 +1,6 @@
+{
+  "name": "CPA Platform 8.0 — Centre Professionnel Aliane",
+  "description": "Plateforme éducative numérique, LMS, gestion administrative et centre de contrôle global du Centre Professionnel Aliane (CPA). Développeur ING. WORVENSKY-WADSON PIERRE.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,528 @@
+export type UserRole = 'super_admin' | 'admin' | 'instructor' | 'student';
+
+export type CurrencyCode = 'HTG' | 'USD' | 'EUR';
+
+export type CourseLevel = 'Débutant' | 'Intermédiaire' | 'Avancé' | 'Tous niveaux';
+export type CourseModality = 'Présentiel' | 'En ligne' | 'Hybride';
+export type CourseStatus = 'draft' | 'published' | 'archived';
+
+export type StudentStatus =
+  | 'Nouveau'
+  | 'En attente de validation'
+  | 'En attente de paiement'
+  | 'Inscrit'
+  | 'Actif'
+  | 'Suspendu'
+  | 'Diplômé'
+  | 'Archivé';
+
+export type PaymentStatus =
+  | 'En attente'
+  | 'Validé'
+  | 'Refusé'
+  | 'Annulé'
+  | 'Remboursé'
+  | 'Partiellement payé';
+
+export type PaymentMethodCode = 'moncash' | 'natcash' | 'bank_transfer' | 'cash' | 'card';
+
+export type LessonContentType =
+  | 'video'
+  | 'pdf'
+  | 'presentation'
+  | 'text'
+  | 'exercise'
+  | 'quiz'
+  | 'assignment';
+
+export type QuestionType = 'single_choice' | 'multiple_choice' | 'true_false' | 'open_text';
+
+export interface PermissionDef {
+  code: string;
+  module: string;
+  description: string;
+}
+
+export interface RoleConfig {
+  slug: UserRole;
+  name: string;
+  description: string;
+  permissions: string[];
+}
+
+export interface UserAccount {
+  id: string;
+  email: string;
+  passwordHash: string;
+  firstName: string;
+  lastName: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+  country?: string;
+  avatarUrl?: string;
+  role: UserRole;
+  isActive: boolean;
+  mfaEnabled: boolean;
+  mfaCode?: string;
+  createdAt: string;
+  lastLoginAt?: string;
+  isDemo?: boolean;
+}
+
+export interface Category {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  iconName: string;
+  displayOrder: number;
+  isActive: boolean;
+}
+
+export interface Instructor {
+  id: string;
+  userId?: string;
+  fullName: string;
+  email: string;
+  phone: string;
+  title: string;
+  specialties: string[];
+  bio: string;
+  photoUrl?: string;
+  yearsExperience: number;
+  isActive: boolean;
+  isDemo?: boolean;
+}
+
+export interface LessonResource {
+  id: string;
+  title: string;
+  fileType: 'pdf' | 'slides' | 'image' | 'archive' | 'link';
+  fileUrl: string;
+  fileSizeKb?: number;
+  isDownloadable: boolean;
+}
+
+export interface Lesson {
+  id: string;
+  moduleId: string;
+  courseId: string;
+  title: string;
+  contentType: LessonContentType;
+  videoUrl?: string;
+  textContent: string;
+  durationMinutes: number;
+  sortOrder: number;
+  isFreePreview: boolean;
+  isPublished: boolean;
+  resources: LessonResource[];
+}
+
+export interface CourseModule {
+  id: string;
+  courseId: string;
+  title: string;
+  description: string;
+  sortOrder: number;
+  isPublished: boolean;
+}
+
+export interface Course {
+  id: string;
+  code: string;
+  title: string;
+  slug: string;
+  categoryId: string;
+  coverImageUrl: string;
+  shortDescription: string;
+  fullDescription: string;
+  objectives: string[];
+  skillsAcquired: string[];
+  admissionRequirements: string[];
+  targetAudience: string;
+  level: CourseLevel;
+  durationHours: number;
+  durationLabel: string;
+  priceNormal: number;
+  pricePromo?: number;
+  promoStartsAt?: string;
+  promoEndsAt?: string;
+  registrationFee: number;
+  currency: CurrencyCode;
+  maxSeats: number;
+  startDate: string;
+  endDate: string;
+  modality: CourseModality;
+  instructorId: string;
+  certificateAvailable: boolean;
+  passingScore: number;
+  status: CourseStatus;
+  isFeatured: boolean;
+  isRecommended: boolean;
+  isDemo?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Student {
+  id: string;
+  userId?: string;
+  studentCode: string;
+  firstName: string;
+  lastName: string;
+  birthDate: string;
+  gender?: 'F' | 'M' | 'Autre';
+  phone: string;
+  email: string;
+  address: string;
+  city: string;
+  country: string;
+  educationLevel: string;
+  photoUrl?: string;
+  supportingDocName?: string;
+  termsAcceptedAt: string;
+  status: StudentStatus;
+  favorites: string[];
+  wishlist: string[];
+  isDemo?: boolean;
+  createdAt: string;
+}
+
+export interface Enrollment {
+  id: string;
+  studentId: string;
+  courseId: string;
+  status: StudentStatus;
+  accessGranted: boolean;
+  paymentPlan: 'full' | 'installments' | 'scholarship';
+  totalDue: number;
+  totalPaid: number;
+  discountAmount: number;
+  scholarshipAmount: number;
+  discountCode?: string;
+  validatedBy?: string;
+  validatedAt?: string;
+  enrolledAt: string;
+}
+
+export interface PaymentMethodConfig {
+  code: PaymentMethodCode;
+  name: string;
+  instructions: string;
+  accountNumber: string;
+  isAutomated: boolean;
+  isEnabled: boolean;
+}
+
+export interface Payment {
+  id: string;
+  reference: string;
+  studentId: string;
+  courseId: string;
+  enrollmentId: string;
+  amount: number;
+  currency: CurrencyCode;
+  paymentMethodCode: PaymentMethodCode;
+  transactionRef: string;
+  proofName?: string;
+  paymentKind: 'registration' | 'tuition' | 'installment' | 'deposit';
+  status: PaymentStatus;
+  rejectionReason?: string;
+  validatedBy?: string;
+  validatedAt?: string;
+  paidAt: string;
+  isDemo?: boolean;
+}
+
+export interface DiscountCode {
+  id: string;
+  code: string;
+  description: string;
+  discountType: 'percentage' | 'fixed';
+  value: number;
+  courseId?: string;
+  maxUses?: number;
+  usesCount: number;
+  startsAt?: string;
+  endsAt?: string;
+  isActive: boolean;
+}
+
+export interface Scholarship {
+  id: string;
+  studentId: string;
+  courseId?: string;
+  title: string;
+  coverageType: 'percentage' | 'fixed' | 'full_exemption';
+  coverageValue: number;
+  approvedBy: string;
+  status: 'active' | 'revoked';
+  notes?: string;
+  createdAt: string;
+}
+
+export interface LessonProgress {
+  id: string;
+  studentId: string;
+  lessonId: string;
+  courseId: string;
+  isCompleted: boolean;
+  lastPositionSeconds: number;
+  timeSpentMinutes: number;
+  personalNotes: string;
+  completedAt?: string;
+  updatedAt: string;
+}
+
+export interface ExamQuestion {
+  id: string;
+  examId: string;
+  questionType: QuestionType;
+  prompt: string;
+  options: string[];
+  correctAnswers: string[];
+  points: number;
+  sortOrder: number;
+}
+
+export interface Exam {
+  id: string;
+  courseId: string;
+  moduleId?: string;
+  title: string;
+  description: string;
+  durationMinutes: number;
+  passingScore: number;
+  maxAttempts: number;
+  isPublished: boolean;
+  questions: ExamQuestion[];
+}
+
+export interface ExamAnswerRecord {
+  questionId: string;
+  response: string[];
+  pointsAwarded: number;
+  instructorComment?: string;
+  isAutoGraded: boolean;
+}
+
+export interface ExamAttempt {
+  id: string;
+  examId: string;
+  studentId: string;
+  courseId: string;
+  attemptNumber: number;
+  startedAt: string;
+  submittedAt?: string;
+  status: 'in_progress' | 'submitted' | 'pending_review' | 'graded';
+  answers: ExamAnswerRecord[];
+  scoreObtained: number;
+  scoreMax: number;
+  percentage: number;
+  passed: boolean;
+  instructorFeedback?: string;
+  gradedBy?: string;
+  gradedAt?: string;
+}
+
+export interface Certificate {
+  id: string;
+  certificateNumber: string;
+  verificationHash: string;
+  studentId: string;
+  courseId: string;
+  studentFullName: string;
+  courseTitle: string;
+  durationLabel: string;
+  finalScore: number;
+  issuedAt: string;
+  authorizedSignatory: string;
+  issuanceMode: 'automatic' | 'manual';
+  issuedBy?: string;
+  status: 'valid' | 'revoked';
+  isDemo?: boolean;
+}
+
+export interface PlatformNotification {
+  id: string;
+  recipientUserId?: string;
+  recipientRole?: UserRole | 'all';
+  notifType:
+    | 'new_enrollment'
+    | 'enrollment_validated'
+    | 'payment_received'
+    | 'payment_validated'
+    | 'payment_refused'
+    | 'new_course'
+    | 'new_lesson'
+    | 'exam_available'
+    | 'result_published'
+    | 'certificate_issued'
+    | 'instructor_message'
+    | 'announcement';
+  title: string;
+  body: string;
+  channel: 'internal' | 'email' | 'sms' | 'push';
+  isRead: boolean;
+  linkPath?: string;
+  createdAt: string;
+}
+
+export interface NotificationTemplate {
+  id: string;
+  code: string;
+  title: string;
+  subject: string;
+  bodyTemplate: string;
+  channel: 'internal' | 'email' | 'sms' | 'push';
+  isActive: boolean;
+}
+
+export interface Testimonial {
+  id: string;
+  authorName: string;
+  authorRole: string;
+  courseTitle: string;
+  quote: string;
+  outcomeSummary: string;
+  status: 'pending' | 'approved' | 'rejected';
+  isDemo?: boolean;
+  createdAt: string;
+}
+
+export interface NewsItem {
+  id: string;
+  title: string;
+  slug: string;
+  excerpt: string;
+  body: string;
+  category: string;
+  isPublished: boolean;
+  publishedAt: string;
+  isDemo?: boolean;
+}
+
+export interface FaqItem {
+  id: string;
+  question: string;
+  answer: string;
+  displayOrder: number;
+  isPublished: boolean;
+}
+
+export interface PartnerItem {
+  id: string;
+  name: string;
+  sector: string;
+  isActive: boolean;
+}
+
+export interface SupportMessage {
+  id: string;
+  senderUserId?: string;
+  senderName: string;
+  senderEmail: string;
+  subject: string;
+  message: string;
+  status: 'open' | 'in_progress' | 'resolved';
+  replyText?: string;
+  repliedBy?: string;
+  createdAt: string;
+}
+
+export interface NewsletterSubscriber {
+  id: string;
+  email: string;
+  subscribedAt: string;
+}
+
+export interface AuditLog {
+  id: string;
+  actorUserId?: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SecurityEvent {
+  id: string;
+  userEmail: string;
+  eventType:
+    | 'login_success'
+    | 'login_failed'
+    | 'logout'
+    | 'account_created'
+    | 'role_changed'
+    | 'unauthorized_access_attempt'
+    | 'mfa_verified'
+    | 'account_suspended';
+  targetRoute: string;
+  details?: string;
+  createdAt: string;
+}
+
+export interface SiteSettings {
+  institutionName: string;
+  shortName: string;
+  slogan: string;
+  heroTitle: string;
+  heroSubtitle: string;
+  heroBannerText: string;
+  aboutText: string;
+  address: string;
+  phone: string;
+  email: string;
+  defaultCurrency: CurrencyCode;
+  timezone: string;
+  language: 'fr';
+  socialLinks: {
+    facebook?: string;
+    linkedin?: string;
+    youtube?: string;
+    whatsapp?: string;
+  };
+  legalMentions: string;
+  privacyPolicy: string;
+  termsOfService: string;
+  certificateSignatory: string;
+  autoApproveEnrollments: boolean;
+  requireMfaForAdmins: boolean;
+  newsletterEnabled: boolean;
+}
+
+export interface CpaDatabaseState {
+  version: number;
+  users: UserAccount[];
+  roles: RoleConfig[];
+  categories: Category[];
+  instructors: Instructor[];
+  courses: Course[];
+  modules: CourseModule[];
+  lessons: Lesson[];
+  students: Student[];
+  enrollments: Enrollment[];
+  paymentMethods: PaymentMethodConfig[];
+  payments: Payment[];
+  discounts: DiscountCode[];
+  scholarships: Scholarship[];
+  lessonProgress: LessonProgress[];
+  exams: Exam[];
+  examAttempts: ExamAttempt[];
+  certificates: Certificate[];
+  notifications: PlatformNotification[];
+  notificationTemplates: NotificationTemplate[];
+  testimonials: Testimonial[];
+  news: NewsItem[];
+  faqs: FaqItem[];
+  partners: PartnerItem[];
+  supportMessages: SupportMessage[];
+  newsletterSubscribers: NewsletterSubscriber[];
+  auditLogs: AuditLog[];
+  securityEvents: SecurityEvent[];
+  siteSettings: SiteSettings;
+}

@@ -1,0 +1,783 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Award,
+  Bell,
+  BookOpen,
+  CheckCircle2,
+  CreditCard,
+  FileText,
+  Heart,
+  HelpCircle,
+  LayoutDashboard,
+  Play,
+  User,
+} from 'lucide-react';
+import { useCpa } from '../lib/cpaStore';
+import { computeCourseProgress, formatMoney } from '../lib/domainRules';
+import type { PaymentMethodCode } from '../types/cpa';
+import { getStatusTone, StatusText } from '../components/DesignSystem';
+import { PrintableCertificateModal, PrintableReceiptModal } from '../components/PrintableDocuments';
+
+type StudentTab =
+  | 'overview'
+  | 'courses'
+  | 'exams'
+  | 'certificates'
+  | 'payments'
+  | 'favorites'
+  | 'notifications'
+  | 'support'
+  | 'profile';
+
+export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
+  const {
+    db,
+    currentUser,
+    currentStudent,
+    submitPayment,
+    markNotificationRead,
+    submitContactMessage,
+    updateStudentProfile,
+  } = useCpa();
+
+  const [activeTab, setActiveTab] = useState<StudentTab>('overview');
+  const [receiptPaymentId, setReceiptPaymentId] = useState<string | null>(null);
+  const [certModalId, setCertModalId] = useState<string | null>(null);
+
+  // Déclaration de paiement
+  const [payEnrollmentId, setPayEnrollmentId] = useState('');
+  const [payAmount, setPayAmount] = useState(0);
+  const [payMethod, setPayMethod] = useState<PaymentMethodCode>('moncash');
+  const [payRef, setPayRef] = useState('');
+  const [payFeedback, setPayFeedback] = useState<string | null>(null);
+
+  // Assistance
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportBody, setSupportBody] = useState('');
+  const [supportSent, setSupportSent] = useState(false);
+
+  // Profil
+  const [pFirst, setPFirst] = useState(currentStudent?.firstName ?? '');
+  const [pLast, setPLast] = useState(currentStudent?.lastName ?? '');
+  const [pPhone, setPPhone] = useState(currentStudent?.phone ?? '');
+  const [pAddr, setPAddr] = useState(currentStudent?.address ?? '');
+  const [pCity, setPCity] = useState(currentStudent?.city ?? '');
+  const [pPass, setPPass] = useState('');
+  const [profileSaved, setProfileSaved] = useState<string | null>(null);
+
+  const studentEnrollments = useMemo(
+    () => (currentStudent ? db.enrollments.filter((e) => e.studentId === currentStudent.id) : []),
+    [currentStudent, db.enrollments]
+  );
+
+  const studentPayments = useMemo(
+    () => (currentStudent ? db.payments.filter((p) => p.studentId === currentStudent.id) : []),
+    [currentStudent, db.payments]
+  );
+
+  const studentCertificates = useMemo(
+    () => (currentStudent ? db.certificates.filter((c) => c.studentId === currentStudent.id) : []),
+    [currentStudent, db.certificates]
+  );
+
+  const studentAttempts = useMemo(
+    () => (currentStudent ? db.examAttempts.filter((a) => a.studentId === currentStudent.id) : []),
+    [currentStudent, db.examAttempts]
+  );
+
+  const studentNotifs = useMemo(
+    () =>
+      db.notifications.filter(
+        (n) =>
+          n.recipientUserId === currentUser?.id ||
+          n.recipientRole === 'student' ||
+          n.recipientRole === 'all'
+      ),
+    [db.notifications, currentUser?.id]
+  );
+
+  const overallProgress = useMemo(() => {
+    if (!currentStudent || studentEnrollments.length === 0) return 0;
+    const total = studentEnrollments.reduce((acc, enr) => {
+      const p = computeCourseProgress({
+        courseId: enr.courseId,
+        studentId: currentStudent.id,
+        modules: db.modules,
+        lessons: db.lessons,
+        progressRecords: db.lessonProgress,
+        exams: db.exams,
+        attempts: db.examAttempts,
+      });
+      return acc + p.percentage;
+    }, 0);
+    return Math.round(total / studentEnrollments.length);
+  }, [currentStudent, studentEnrollments, db.modules, db.lessons, db.lessonProgress, db.exams, db.examAttempts]);
+
+  if (!currentUser || !currentStudent) {
+    return (
+      <div className="mx-auto max-w-lg px-4 py-16 text-center space-y-4">
+        <h1 className="font-display text-2xl font-bold text-slate-900">Espace Étudiant protégé</h1>
+        <p className="text-sm text-slate-600">
+          Connectez-vous avec votre compte étudiant ou créez un dossier pour accéder à vos cours.
+        </p>
+        <div className="flex justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigate('/connexion')}
+            className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white"
+          >
+            Se connecter
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate('/inscription')}
+            className="rounded-lg border border-slate-300 px-5 py-2.5 text-sm font-semibold text-slate-800"
+          >
+            S’inscrire
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const handlePaymentSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetEnr =
+      studentEnrollments.find((en) => en.id === payEnrollmentId) ?? studentEnrollments[0];
+    if (!targetEnr) return;
+    const res = submitPayment({
+      studentId: currentStudent.id,
+      courseId: targetEnr.courseId,
+      enrollmentId: targetEnr.id,
+      amount: payAmount,
+      paymentMethodCode: payMethod,
+      transactionRef: payRef,
+      paymentKind: targetEnr.totalPaid > 0 ? 'installment' : 'tuition',
+    });
+    if (res.ok) {
+      setPayFeedback('Déclaration de paiement enregistrée (En attente de validation administrative).');
+      setPayRef('');
+      setPayAmount(0);
+    } else {
+      setPayFeedback(res.error ?? 'Erreur.');
+    }
+  };
+
+  const handleProfileSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await updateStudentProfile({
+      firstName: pFirst,
+      lastName: pLast,
+      phone: pPhone,
+      address: pAddr,
+      city: pCity,
+      newPassword: pPass || undefined,
+    });
+    setProfileSaved(res.ok ? 'Profil mis à jour.' : res.error ?? 'Erreur.');
+    setPPass('');
+  };
+
+  const receiptPayment = receiptPaymentId
+    ? db.payments.find((p) => p.id === receiptPaymentId)
+    : undefined;
+  const certPreview = certModalId
+    ? db.certificates.find((c) => c.id === certModalId)
+    : undefined;
+
+  const tabs: { id: StudentTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: 'overview', label: 'Tableau de bord', icon: LayoutDashboard },
+    { id: 'courses', label: 'Mes formations', icon: BookOpen },
+    { id: 'exams', label: 'Examens & Notes', icon: FileText },
+    { id: 'certificates', label: 'Certificats', icon: Award },
+    { id: 'payments', label: 'Paiements & Reçus', icon: CreditCard },
+    { id: 'favorites', label: 'Favoris & Souhaits', icon: Heart },
+    { id: 'notifications', label: 'Notifications', icon: Bell },
+    { id: 'support', label: 'Assistance', icon: HelpCircle },
+    { id: 'profile', label: 'Mon profil', icon: User },
+  ];
+
+  return (
+    <div className="mx-auto max-w-[1440px] px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      {/* En-tête étudiant */}
+      <div className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-4">
+          <div className="w-12 h-12 rounded-full bg-slate-900 text-white font-display font-bold flex items-center justify-center text-base shrink-0">
+            {currentStudent.firstName[0]}
+            {currentStudent.lastName[0]}
+          </div>
+          <div>
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+              Bienvenue, {currentStudent.firstName} {currentStudent.lastName}
+            </h1>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+              <span className="font-mono font-semibold text-blue-700">{currentStudent.studentCode}</span>
+              <span aria-hidden="true">·</span>
+              <StatusText status={currentStudent.status} tone={getStatusTone(currentStudent.status)} />
+              {currentStudent.isDemo && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-700 font-medium">Compte Démonstration</span>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('/formations')}
+          className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 self-start sm:self-auto"
+        >
+          Explorer d’autres formations
+        </button>
+      </div>
+
+      {/* Navigation par onglets */}
+      <div className="flex items-center gap-1 overflow-x-auto pb-1">
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                active
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white border border-slate-200 text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'overview' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Formations inscrites</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {studentEnrollments.length}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Progression générale</p>
+              <p className="font-mono text-2xl font-bold text-blue-700 mt-1 tabular-nums">
+                {overallProgress}%
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Examens passés</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {studentAttempts.length}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Certificats obtenus</p>
+              <p className="font-mono text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
+                {studentCertificates.filter((c) => c.status === 'valid').length}
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900">Mes formations en cours</h2>
+              {studentEnrollments.length === 0 ? (
+                <p className="text-sm text-slate-500">Aucune inscription pour le moment.</p>
+              ) : (
+                <div className="space-y-4">
+                  {studentEnrollments.map((enr) => {
+                    const course = db.courses.find((c) => c.id === enr.courseId);
+                    if (!course) return null;
+                    const prog = computeCourseProgress({
+                      courseId: course.id,
+                      studentId: currentStudent.id,
+                      modules: db.modules,
+                      lessons: db.lessons,
+                      progressRecords: db.lessonProgress,
+                      exams: db.exams,
+                      attempts: db.examAttempts,
+                    });
+                    return (
+                      <div key={enr.id} className="rounded-lg border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                        <div className="space-y-1">
+                          <h3 className="font-display text-sm font-bold text-slate-900">{course.title}</h3>
+                          <p className="text-xs text-slate-500">
+                            Statut : <StatusText status={enr.status} tone={getStatusTone(enr.status)} /> · Progression :{' '}
+                            <span className="font-mono font-semibold">{prog.percentage}%</span>
+                          </p>
+                        </div>
+                        {enr.accessGranted ? (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate(`/lms/${course.slug}`)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                          >
+                            <Play className="w-3.5 h-3.5" />
+                            Reprendre le cours
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setActiveTab('payments')}
+                            className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 whitespace-nowrap"
+                          >
+                            Régler / Valider l’accès
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900">Dernières notifications</h2>
+              <div className="divide-y divide-slate-100">
+                {studentNotifs.slice(0, 5).map((n) => (
+                  <div key={n.id} className="py-3 text-xs space-y-1">
+                    <p className="font-semibold text-slate-900">{n.title}</p>
+                    <p className="text-slate-600">{n.body}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'courses' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {studentEnrollments.map((enr) => {
+            const course = db.courses.find((c) => c.id === enr.courseId);
+            if (!course) return null;
+            const prog = computeCourseProgress({
+              courseId: course.id,
+              studentId: currentStudent.id,
+              modules: db.modules,
+              lessons: db.lessons,
+              progressRecords: db.lessonProgress,
+              exams: db.exams,
+              attempts: db.examAttempts,
+            });
+            const netDue = Math.max(0, enr.totalDue - enr.discountAmount - enr.scholarshipAmount);
+            const balance = Math.max(0, netDue - enr.totalPaid);
+
+            return (
+              <div key={enr.id} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-slate-900">{course.title}</h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      {course.durationLabel} · {course.modality}
+                    </p>
+                  </div>
+                  <StatusText status={enr.status} tone={getStatusTone(enr.status)} />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-500">Avancement LMS</span>
+                    <span className="font-mono font-semibold">{prog.percentage}%</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                    <div className="h-full bg-blue-700" style={{ width: `${prog.percentage}%` }} />
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between text-xs text-slate-600 pt-2 border-t border-slate-100">
+                  <span>
+                    Solde restant :{' '}
+                    <strong className="font-mono">{formatMoney(balance, course.currency)}</strong>
+                  </span>
+                  {enr.accessGranted ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/lms/${course.slug}`)}
+                      className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+                    >
+                      Ouvrir le lecteur de cours
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPayEnrollmentId(enr.id);
+                        setPayAmount(balance);
+                        setActiveTab('payments');
+                      }}
+                      className="rounded-lg bg-amber-600 px-4 py-2 text-xs font-semibold text-white"
+                    >
+                      Déclarer un paiement
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {activeTab === 'exams' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+          <h2 className="font-display text-lg font-bold text-slate-900">Résultats des examens</h2>
+          {studentAttempts.length === 0 ? (
+            <p className="text-sm text-slate-500">Aucun examen passé pour le moment.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-left">
+                <thead>
+                  <tr className="border-b border-slate-200 text-xs text-slate-500">
+                    <th className="py-2.5 pr-4">Examen</th>
+                    <th className="py-2.5 pr-4">Tentative</th>
+                    <th className="py-2.5 pr-4">Statut</th>
+                    <th className="py-2.5 text-right">Note</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {studentAttempts.map((att) => {
+                    const ex = db.exams.find((e) => e.id === att.examId);
+                    return (
+                      <tr key={att.id}>
+                        <td className="py-3 pr-4 font-medium">{ex?.title ?? 'Examen'}</td>
+                        <td className="py-3 pr-4 font-mono text-xs">#{att.attemptNumber}</td>
+                        <td className="py-3 pr-4">
+                          <StatusText
+                            status={att.status === 'graded' ? (att.passed ? 'Réussi' : 'Échoué') : 'Correction en attente'}
+                            tone={att.status === 'graded' ? (att.passed ? 'success' : 'danger') : 'warning'}
+                          />
+                        </td>
+                        <td className="py-3 text-right font-mono tabular-nums">
+                          {att.scoreObtained}/{att.scoreMax} ({att.percentage}%)
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'certificates' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+          <h2 className="font-display text-lg font-bold text-slate-900">Mes certificats obtenus</h2>
+          {studentCertificates.length === 0 ? (
+            <p className="text-sm text-slate-500">
+              Aucun certificat délivré pour l’instant. Complétez 100 % de vos modules et réussissez vos examens pour obtenir votre diplôme.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {studentCertificates.map((cert) => (
+                <div key={cert.id} className="rounded-lg border border-slate-200 p-5 flex items-center justify-between gap-4">
+                  <div>
+                    <p className="font-mono text-xs text-blue-700 font-semibold">{cert.certificateNumber}</p>
+                    <h3 className="font-display text-base font-bold text-slate-900 mt-1">{cert.courseTitle}</h3>
+                    <p className="text-xs text-slate-500 mt-1">
+                      Délivré le {cert.issuedAt} · Score : {cert.finalScore}%
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCertModalId(cert.id)}
+                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+                  >
+                    Ouvrir / PDF
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'payments' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">Historique des paiements</h2>
+            {studentPayments.length === 0 ? (
+              <p className="text-sm text-slate-500">Aucun paiement enregistré.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs text-slate-500">
+                      <th className="py-2 pr-3">Référence</th>
+                      <th className="py-2 pr-3">Mode</th>
+                      <th className="py-2 pr-3">Statut</th>
+                      <th className="py-2 pr-3 text-right">Montant</th>
+                      <th className="py-2 text-right">Reçu</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {studentPayments.map((pay) => (
+                      <tr key={pay.id}>
+                        <td className="py-3 pr-3 font-mono text-xs">{pay.reference}</td>
+                        <td className="py-3 pr-3 uppercase font-mono text-xs">{pay.paymentMethodCode}</td>
+                        <td className="py-3 pr-3">
+                          <StatusText status={pay.status} tone={getStatusTone(pay.status)} />
+                        </td>
+                        <td className="py-3 pr-3 text-right font-mono tabular-nums">
+                          {formatMoney(pay.amount, pay.currency)}
+                        </td>
+                        <td className="py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setReceiptPaymentId(pay.id)}
+                            className="text-xs font-semibold text-blue-700 hover:underline"
+                          >
+                            Reçu PDF
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handlePaymentSubmit} className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">Déclarer un paiement</h2>
+            {payFeedback && (
+              <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+                {payFeedback}
+              </div>
+            )}
+            <div>
+              <label htmlFor="sp-enr" className="block text-xs font-medium text-slate-700 mb-1">Formation</label>
+              <select
+                id="sp-enr"
+                value={payEnrollmentId || studentEnrollments[0]?.id || ''}
+                onChange={(e) => setPayEnrollmentId(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                {studentEnrollments.map((enr) => {
+                  const crs = db.courses.find((c) => c.id === enr.courseId);
+                  return (
+                    <option key={enr.id} value={enr.id}>
+                      {crs?.title ?? enr.courseId}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="sp-method" className="block text-xs font-medium text-slate-700 mb-1">Moyen de paiement</label>
+              <select
+                id="sp-method"
+                value={payMethod}
+                onChange={(e) => setPayMethod(e.target.value as PaymentMethodCode)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              >
+                {db.paymentMethods
+                  .filter((m) => m.isEnabled)
+                  .map((m) => (
+                    <option key={m.code} value={m.code}>
+                      {m.name} — {m.accountNumber}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label htmlFor="sp-amount" className="block text-xs font-medium text-slate-700 mb-1">Montant versé</label>
+              <input
+                id="sp-amount"
+                type="number"
+                required
+                min={1}
+                value={payAmount}
+                onChange={(e) => setPayAmount(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label htmlFor="sp-ref" className="block text-xs font-medium text-slate-700 mb-1">Référence de transaction / Bordereau</label>
+              <input
+                id="sp-ref"
+                required
+                value={payRef}
+                onChange={(e) => setPayRef(e.target.value)}
+                placeholder="Ex : MC-948201"
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"
+            >
+              Soumettre pour validation
+            </button>
+          </form>
+        </div>
+      )}
+
+      {activeTab === 'favorites' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+          <h2 className="font-display text-lg font-bold text-slate-900">Favoris &amp; Liste de souhaits</h2>
+          {currentStudent.favorites.length === 0 && currentStudent.wishlist.length === 0 ? (
+            <p className="text-sm text-slate-500">Aucune formation enregistrée en favori ou souhait.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {Array.from(new Set([...currentStudent.favorites, ...currentStudent.wishlist])).map((cid) => {
+                const c = db.courses.find((x) => x.id === cid);
+                if (!c) return null;
+                return (
+                  <div key={c.id} className="rounded-lg border border-slate-200 p-4 flex items-center justify-between">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900">{c.title}</p>
+                      <p className="text-xs text-slate-500">{c.durationLabel} · {c.modality}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/formations/${c.slug}`)}
+                      className="text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      Consulter
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeTab === 'notifications' && (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+          <h2 className="font-display text-lg font-bold text-slate-900">Centre de notifications</h2>
+          {studentNotifs.map((n) => (
+            <div key={n.id} className="rounded-lg border border-slate-200 p-4 flex items-start justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-slate-900">{n.title}</p>
+                <p className="text-xs text-slate-600 mt-1">{n.body}</p>
+              </div>
+              {!n.isRead && (
+                <button
+                  type="button"
+                  onClick={() => markNotificationRead(n.id)}
+                  className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
+                >
+                  Marquer lu
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {activeTab === 'support' && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitContactMessage({
+              senderName: `${currentStudent.firstName} ${currentStudent.lastName}`,
+              senderEmail: currentStudent.email,
+              subject: supportSubject,
+              message: supportBody,
+            });
+            setSupportSent(true);
+            setSupportSubject('');
+            setSupportBody('');
+          }}
+          className="rounded-xl border border-slate-200 bg-white p-6 max-w-2xl space-y-4"
+        >
+          <h2 className="font-display text-lg font-bold text-slate-900">Contacter un formateur ou l’assistance</h2>
+          {supportSent && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" />
+              Message envoyé à l’administration et à votre équipe pédagogique.
+            </div>
+          )}
+          <div>
+            <label htmlFor="sup-subj" className="block text-xs font-medium text-slate-700 mb-1">Objet</label>
+            <input
+              id="sup-subj"
+              required
+              value={supportSubject}
+              onChange={(e) => setSupportSubject(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label htmlFor="sup-body" className="block text-xs font-medium text-slate-700 mb-1">Message</label>
+            <textarea
+              id="sup-body"
+              required
+              rows={4}
+              value={supportBody}
+              onChange={(e) => setSupportBody(e.target.value)}
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+          <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white">
+            Envoyer la demande
+          </button>
+        </form>
+      )}
+
+      {activeTab === 'profile' && (
+        <form onSubmit={handleProfileSave} className="rounded-xl border border-slate-200 bg-white p-6 max-w-2xl space-y-4">
+          <h2 className="font-display text-lg font-bold text-slate-900">Mon profil personnel</h2>
+          {profileSaved && (
+            <p className="text-xs text-emerald-700 font-medium">{profileSaved}</p>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Prénom</label>
+              <input value={pFirst} onChange={(e) => setPFirst(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Nom</label>
+              <input value={pLast} onChange={(e) => setPLast(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Téléphone</label>
+              <input value={pPhone} onChange={(e) => setPPhone(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">Ville</label>
+              <input value={pCity} onChange={(e) => setPCity(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Adresse</label>
+              <input value={pAddr} onChange={(e) => setPAddr(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">Nouveau mot de passe (optionnel)</label>
+              <input type="password" value={pPass} onChange={(e) => setPPass(e.target.value)} placeholder="Laisser vide pour conserver l’actuel" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm" />
+            </div>
+          </div>
+          <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white">
+            Enregistrer les modifications
+          </button>
+        </form>
+      )}
+
+      {receiptPayment && (
+        <PrintableReceiptModal
+          payment={receiptPayment}
+          student={currentStudent}
+          course={db.courses.find((c) => c.id === receiptPayment.courseId)}
+          settings={db.siteSettings}
+          onClose={() => setReceiptPaymentId(null)}
+        />
+      )}
+
+      {certPreview && (
+        <PrintableCertificateModal
+          certificate={certPreview}
+          settings={db.siteSettings}
+          onClose={() => setCertModalId(null)}
+        />
+      )}
+    </div>
+  );
+};
