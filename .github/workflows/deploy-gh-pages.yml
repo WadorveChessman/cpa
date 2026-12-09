@@ -25,13 +25,12 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: 'npm'
 
       - name: Installer les dépendances
-        run: npm ci
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Exécuter les tests unitaires métier
-        run: npx --yes tsx --test src/lib/domainRules.test.ts
+        run: ./node_modules/.bin/tsx --test src/lib/domainRules.test.ts
 
       - name: Configurer GitHub Pages
         id: pages
@@ -43,8 +42,18 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           CUSTOM_BASE_PATH: ${{ vars.VITE_BASE_PATH }}
+          REPO_NAME: ${{ github.event.repository.name }}
+          REPO_OWNER: ${{ github.repository_owner }}
         run: |
-          BASE_PATH="${CUSTOM_BASE_PATH:-${PAGES_BASE_PATH:-/}}"
+          if [ -n "$CUSTOM_BASE_PATH" ]; then
+            BASE_PATH="$CUSTOM_BASE_PATH"
+          elif [ -n "$PAGES_BASE_PATH" ]; then
+            BASE_PATH="$PAGES_BASE_PATH"
+          elif [ "$REPO_NAME" != "${REPO_OWNER}.github.io" ]; then
+            BASE_PATH="/${REPO_NAME}/"
+          else
+            BASE_PATH="/"
+          fi
           case "$BASE_PATH" in
             */) ;;
             *) BASE_PATH="${BASE_PATH}/" ;;
