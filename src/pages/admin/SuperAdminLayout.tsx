@@ -25,6 +25,7 @@ import {
   Users,
 } from 'lucide-react';
 import { useCpa } from '../../lib/cpaStore';
+import { canAccessSuperAdmin } from '../../lib/domainRules';
 import { SuperAdminGate } from './SuperAdminGate';
 import { SuperAdminOverview } from './SuperAdminOverview';
 import { SuperAdminOperations } from './SuperAdminOperations';
@@ -92,12 +93,12 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
     };
   }, [darkMode]);
 
-  const isAuthorized =
-    currentUser &&
-    (currentUser.role === 'super_admin' || currentUser.role === 'admin') &&
-    (!db.siteSettings.requireMfaForAdmins || !currentUser.mfaEnabled || sessionMfaVerified);
+  const isAuthorized = canAccessSuperAdmin(currentUser, {
+    requireMfa: db.siteSettings.requireMfaForAdmins,
+    mfaVerified: sessionMfaVerified,
+  });
 
-  if (!isAuthorized) {
+  if (!isAuthorized || !currentUser) {
     return <SuperAdminGate onNavigate={onNavigate} />;
   }
 

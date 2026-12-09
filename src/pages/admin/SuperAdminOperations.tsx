@@ -60,7 +60,7 @@ export const SuperAdminOperations: React.FC<{
   const [stuLast, setStuLast] = useState('');
   const [stuEmail, setStuEmail] = useState('');
   const [stuPhone, setStuPhone] = useState('');
-  const [stuCity, setStuCity] = useState('Port-au-Prince');
+  const [stuCity, setStuCity] = useState('Port-de-Paix');
   const [stuCourse, setStuCourse] = useState(db.courses[0]?.id ?? '');
 
   // Ajout formateur

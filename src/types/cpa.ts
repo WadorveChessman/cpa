@@ -475,7 +475,9 @@ export interface SiteSettings {
   heroBannerText: string;
   aboutText: string;
   address: string;
+  mapUrl?: string;
   phone: string;
+  secondaryPhone?: string;
   email: string;
   defaultCurrency: CurrencyCode;
   timezone: string;

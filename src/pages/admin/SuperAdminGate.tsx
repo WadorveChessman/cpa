@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertCircle, KeyRound, Lock, ShieldAlert } from 'lucide-react';
+import { AlertCircle, Eye, EyeOff, KeyRound, Lock, ShieldAlert } from 'lucide-react';
 import { useCpa } from '../../lib/cpaStore';
 
 export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
   const {
     currentUser,
     hasSuperAdminAccount,
+    supabaseConnected,
     loginSuperAdmin,
     bootstrapSuperAdmin,
     logUnauthorizedAccess,
@@ -14,11 +15,12 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
   // Mode Login
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [mfaCode, setMfaCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Mode Initialisation premier Super Admin
+  // Mode Initialisation premier Super Admin (mode local hors Supabase uniquement)
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [setupEmail, setSetupEmail] = useState('');
@@ -31,7 +33,6 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
     if (
       currentUser &&
       currentUser.role !== 'super_admin' &&
-      currentUser.role !== 'admin' &&
       loggedDeniedUserRef.current !== currentUser.id
     ) {
       loggedDeniedUserRef.current = currentUser.id;
@@ -39,15 +40,15 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
     }
   }, [currentUser, logUnauthorizedAccess]);
 
-  // Refus strict si un étudiant ou formateur tente d'accéder à /super-admin
-  if (currentUser && currentUser.role !== 'super_admin' && currentUser.role !== 'admin') {
+  // Refus strict si tout compte non-super_admin (étudiant, formateur ou admin) tente d'accéder à /super-admin
+  if (currentUser && currentUser.role !== 'super_admin') {
     return (
       <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
         <div className="max-w-md w-full rounded-xl border border-rose-900/60 bg-slate-900 p-8 text-center space-y-4">
           <ShieldAlert className="w-12 h-12 text-rose-500 mx-auto" />
           <h1 className="font-display text-xl font-bold">Accès non autorisé</h1>
           <p className="text-sm text-slate-400">
-            Votre compte ({currentUser.email}) ne possède pas les privilèges requis pour accéder à cette console. Cet incident a été journalisé.
+            Votre compte ({currentUser.email}) ne possède pas les privilèges Super Administrateur requis pour accéder à cette console. Cet incident a été journalisé.
           </p>
           <button
             type="button"
@@ -85,6 +86,9 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
     if (!res.ok) setError(res.error ?? 'Authentification refusée.');
   };
 
+  // Quand Supabase est configuré, ne jamais proposer la création d'un nouveau Super Admin
+  const showLocalBootstrap = !supabaseConnected && !hasSuperAdminAccount;
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center p-4">
       <div className="max-w-md w-full rounded-xl border border-slate-800 bg-slate-900 p-8 space-y-6 shadow-2xl">
@@ -94,14 +98,14 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
             <span>Portail Privé d’Administration CPA</span>
           </div>
           <h1 className="font-display text-2xl font-bold text-white">
-            {hasSuperAdminAccount
-              ? 'Connexion Super Administrateur'
-              : 'Initialisation du Premier Super Admin'}
+            {showLocalBootstrap
+              ? 'Initialisation du Premier Super Admin'
+              : 'Connexion Super Administrateur'}
           </h1>
           <p className="text-xs text-slate-400 leading-relaxed">
-            {hasSuperAdminAccount
-              ? 'Authentification sécurisée avec vérification multifacteur (MFA). Aucun accès public n’est exposé.'
-              : 'Aucun Super Administrateur n’est encore configuré. Créez le compte propriétaire initial avec son code MFA à 6 chiffres.'}
+            {showLocalBootstrap
+              ? 'Mode local hors ligne : définissez un compte local pour les tests d’administration.'
+              : 'Authentification réservée au Super Administrateur enregistré. Accès vérifié côté base sécurisée.'}
           </p>
         </div>
 
@@ -112,7 +116,7 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
           </div>
         )}
 
-        {!hasSuperAdminAccount ? (
+        {showLocalBootstrap ? (
           <form onSubmit={handleBootstrap} className="space-y-4">
             <div className="grid grid-cols-2 gap-3">
               <div>
@@ -144,7 +148,6 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
                 required
                 value={setupEmail}
                 onChange={(e) => setSetupEmail(e.target.value)}
-                placeholder="admin@cpa-aliane.edu"
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
               />
             </div>
@@ -190,6 +193,7 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
                 id="sal-email"
                 type="email"
                 required
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
@@ -197,29 +201,42 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
             </div>
             <div>
               <label htmlFor="sal-pass" className="block text-xs font-medium text-slate-300 mb-1">Mot de passe</label>
-              <input
-                id="sal-pass"
-                type="password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-              />
+              <div className="relative">
+                <input
+                  id="sal-pass"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 pl-3 pr-10 py-2 text-sm text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-white"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
-            <div>
-              <label htmlFor="sal-mfa" className="block text-xs font-medium text-slate-300 mb-1">
-                <span className="inline-flex items-center gap-1"><KeyRound className="w-3.5 h-3.5" /> Code MFA (6 chiffres)</span>
-              </label>
-              <input
-                id="sal-mfa"
-                type="text"
-                maxLength={6}
-                value={mfaCode}
-                onChange={(e) => setMfaCode(e.target.value)}
-                placeholder="Code MFA"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono text-white"
-              />
-            </div>
+            {!supabaseConnected && (
+              <div>
+                <label htmlFor="sal-mfa" className="block text-xs font-medium text-slate-300 mb-1">
+                  <span className="inline-flex items-center gap-1"><KeyRound className="w-3.5 h-3.5" /> Code MFA (6 chiffres, si activé)</span>
+                </label>
+                <input
+                  id="sal-mfa"
+                  type="text"
+                  maxLength={6}
+                  value={mfaCode}
+                  onChange={(e) => setMfaCode(e.target.value)}
+                  placeholder="Code MFA"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-mono text-white"
+                />
+              </div>
+            )}
             <button
               type="submit"
               disabled={loading}
@@ -236,7 +253,7 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
             onClick={() => onNavigate('/')}
             className="text-xs text-slate-400 hover:text-slate-200"
           >
-            Retour au site public
+            Retour à l’accueil
           </button>
         </div>
       </div>

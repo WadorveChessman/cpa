@@ -52,6 +52,7 @@ interface CpaContextValue {
   sessionMfaVerified: boolean;
   hasSuperAdminAccount: boolean;
   supabaseConnected: boolean;
+  isPasswordRecoveryMode: boolean;
   hasPerm: (permissionCode: string) => boolean;
   // Auth
   loginPublic: (email: string, password: string) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
@@ -67,6 +68,8 @@ interface CpaContextValue {
     password: string;
     mfaPin: string;
   }) => Promise<{ ok: boolean; error?: string }>;
+  requestPasswordReset: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
+  completePasswordRecovery: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
   logUnauthorizedAccess: (route: string) => void;
   // Public & Student
@@ -190,13 +193,124 @@ interface CpaContextValue {
 
 const CpaContext = createContext<CpaContextValue | null>(null);
 
+const LEGACY_DEMO_EMAILS = new Set([
+  'etudiant.demo@cpa-aliane.edu',
+  'formateur.demo@cpa-aliane.edu',
+]);
+
+const OFFICIAL_CPA_ADDRESS = 'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti';
+const OFFICIAL_CPA_PHONE_1 = '+509 3355 1309';
+const OFFICIAL_CPA_PHONE_2 = '+509 4035 5128';
+
+function normalizeSiteSettings(raw: Partial<SiteSettings> | undefined, defaults: SiteSettings): SiteSettings {
+  const merged = { ...defaults, ...(raw ?? {}) };
+  const isLegacyPlaceholderAddress =
+    !merged.address || merged.address.trim() === 'Port-au-Prince, Haïti';
+  const isLegacyPlaceholderPhone =
+    !merged.phone ||
+    merged.phone.trim() === '+509 3700-1000' ||
+    merged.phone.trim() === '+509 0000-0000';
+  const isLegacyFakeEmail = merged.email?.trim() === 'contact@cpa-aliane.edu';
+  const social = merged.socialLinks ?? {};
+  const isLegacyFakeSocials =
+    social.facebook === 'https://facebook.com' ||
+    social.linkedin === 'https://linkedin.com' ||
+    social.youtube === 'https://youtube.com' ||
+    social.whatsapp === '+50937001000';
+
+  return {
+    ...merged,
+    address: isLegacyPlaceholderAddress ? OFFICIAL_CPA_ADDRESS : merged.address,
+    mapUrl: merged.mapUrl ?? '',
+    phone: isLegacyPlaceholderPhone ? OFFICIAL_CPA_PHONE_1 : merged.phone,
+    secondaryPhone: merged.secondaryPhone?.trim() || OFFICIAL_CPA_PHONE_2,
+    email: isLegacyFakeEmail ? '' : (merged.email ?? ''),
+    socialLinks: isLegacyFakeSocials ? {} : social,
+  };
+}
+
+function sanitizeLoadedDb(parsed: CpaDatabaseState): CpaDatabaseState {
+  const defaults = createInitialCpaState();
+  const filteredUsers = (parsed.users ?? []).filter(
+    (u) => !LEGACY_DEMO_EMAILS.has(u.email.toLowerCase()) && !u.isDemo
+  );
+  const filteredStudents = (parsed.students ?? []).filter(
+    (s) => !LEGACY_DEMO_EMAILS.has(s.email.toLowerCase()) && s.id !== 'stu-demo-1'
+  );
+  const filteredEnrollments = (parsed.enrollments ?? []).filter(
+    (e) => e.id !== 'enr-demo-1' && e.studentId !== 'stu-demo-1'
+  );
+  const filteredPayments = (parsed.payments ?? []).filter(
+    (p) => p.id !== 'pay-demo-1' && p.studentId !== 'stu-demo-1'
+  );
+  const filteredCerts = (parsed.certificates ?? []).filter(
+    (c) => c.id !== 'cert-demo-1' && c.studentId !== 'stu-demo-1'
+  );
+  const filteredProgress = (parsed.lessonProgress ?? []).filter(
+    (p) => p.id !== 'prog-demo-1' && p.studentId !== 'stu-demo-1'
+  );
+  const filteredNotifs = (parsed.notifications ?? []).filter(
+    (n) => n.id !== 'notif-1' && n.recipientUserId !== 'user-stu-1'
+  );
+
+  const sanitizedInstructors = (parsed.instructors ?? defaults.instructors).map((inst) => ({
+    ...inst,
+    userId: inst.userId === 'user-inst-1' ? undefined : inst.userId,
+    email: LEGACY_DEMO_EMAILS.has((inst.email ?? '').toLowerCase()) ||
+      inst.email === 'claire.laurent@cpa-aliane.edu' ||
+      inst.email === 'ph.toussaint@cpa-aliane.edu'
+      ? ''
+      : inst.email,
+    phone:
+      inst.phone === '+509 3410-2200' || inst.phone === '+509 3711-8840'
+        ? OFFICIAL_CPA_PHONE_1
+        : inst.phone === '+509 3602-1910'
+          ? OFFICIAL_CPA_PHONE_2
+          : inst.phone,
+  }));
+
+  const sanitizedPaymentMethods = (parsed.paymentMethods ?? defaults.paymentMethods).map((pm) => {
+    if (pm.code === 'moncash' && pm.accountNumber?.includes('3700-1000')) {
+      return { ...pm, accountNumber: `${OFFICIAL_CPA_PHONE_1} (CPA Aliane)` };
+    }
+    if (pm.code === 'natcash' && pm.accountNumber?.includes('4100-2000')) {
+      return { ...pm, accountNumber: `${OFFICIAL_CPA_PHONE_2} (CPA Aliane)` };
+    }
+    return pm;
+  });
+
+  const sanitizedTemplates = (parsed.notificationTemplates ?? defaults.notificationTemplates).map((tpl) => {
+    if ((tpl.id === 'tpl-1' || tpl.id === 'tpl-2') && !tpl.bodyTemplate.includes('Port-de-Paix')) {
+      const fresh = defaults.notificationTemplates.find((d) => d.id === tpl.id);
+      return fresh ?? tpl;
+    }
+    return tpl;
+  });
+
+  return {
+    ...defaults,
+    ...parsed,
+    users: filteredUsers,
+    instructors: sanitizedInstructors,
+    students: filteredStudents,
+    enrollments: filteredEnrollments,
+    payments: filteredPayments,
+    certificates: filteredCerts,
+    lessonProgress: filteredProgress,
+    notifications: filteredNotifs,
+    paymentMethods: sanitizedPaymentMethods,
+    notificationTemplates: sanitizedTemplates,
+    siteSettings: normalizeSiteSettings(parsed.siteSettings, defaults.siteSettings),
+  };
+}
+
 function loadInitialDb(): CpaDatabaseState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as CpaDatabaseState;
       if (parsed && parsed.version === 8 && Array.isArray(parsed.courses)) {
-        return parsed;
+        return sanitizeLoadedDb(parsed);
       }
     }
   } catch {
@@ -208,7 +322,13 @@ function loadInitialDb(): CpaDatabaseState {
 function loadSession(): SessionState {
   try {
     const raw = localStorage.getItem(SESSION_KEY);
-    if (raw) return JSON.parse(raw) as SessionState;
+    if (raw) {
+      const parsed = JSON.parse(raw) as SessionState;
+      if (parsed.userId === 'user-stu-1' || parsed.userId === 'user-inst-1') {
+        return { userId: null, mfaVerified: false };
+      }
+      return parsed;
+    }
   } catch {
     // ignore
   }
@@ -219,9 +339,20 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
+function getRecoveryRedirectUrl(): string {
+  if (typeof window === 'undefined') return '';
+  const rawBase = import.meta.env.BASE_URL || '/';
+  const basePrefix = rawBase === '/' ? '' : rawBase.replace(/\/+$/, '');
+  return `${window.location.origin}${basePrefix}/connexion`;
+}
+
 export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [db, setDb] = useState<CpaDatabaseState>(loadInitialDb);
   const [session, setSession] = useState<SessionState>(loadSession);
+  const [supabaseUser, setSupabaseUser] = useState<UserAccount | null>(null);
+  const [supabaseStudent, setSupabaseStudent] = useState<Student | null>(null);
+  const [supabaseInstructor, setSupabaseInstructor] = useState<Instructor | null>(null);
+  const [isPasswordRecoveryMode, setIsPasswordRecoveryMode] = useState(false);
 
   useEffect(() => {
     try {
@@ -239,25 +370,29 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [session]);
 
-  const currentUser = useMemo(
-    () => db.users.find((u) => u.id === session.userId && u.isActive) ?? null,
-    [db.users, session.userId]
-  );
+  const currentUser = useMemo(() => {
+    if (isSupabaseConfigured) {
+      return supabaseUser && supabaseUser.isActive ? supabaseUser : null;
+    }
+    return db.users.find((u) => u.id === session.userId && u.isActive) ?? null;
+  }, [isSupabaseConfigured, supabaseUser, db.users, session.userId]);
 
   const currentStudent = useMemo(() => {
     if (!currentUser || currentUser.role !== 'student') return null;
+    if (isSupabaseConfigured && supabaseStudent) return supabaseStudent;
     return db.students.find((s) => s.userId === currentUser.id || s.email === currentUser.email) ?? null;
-  }, [currentUser, db.students]);
+  }, [currentUser, supabaseStudent, db.students]);
 
   const currentInstructor = useMemo(() => {
     if (!currentUser || currentUser.role !== 'instructor') return null;
+    if (isSupabaseConfigured && supabaseInstructor) return supabaseInstructor;
     return db.instructors.find((i) => i.userId === currentUser.id || i.email === currentUser.email) ?? null;
-  }, [currentUser, db.instructors]);
+  }, [currentUser, supabaseInstructor, db.instructors]);
 
-  const hasSuperAdminAccount = useMemo(
-    () => db.users.some((u) => u.role === 'super_admin' && u.isActive),
-    [db.users]
-  );
+  const hasSuperAdminAccount = useMemo(() => {
+    if (isSupabaseConfigured) return true;
+    return db.users.some((u) => u.role === 'super_admin' && u.isActive);
+  }, [db.users]);
 
   const hasPerm = (permissionCode: string) => {
     if (!currentUser) return false;
@@ -282,21 +417,251 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     createdAt: new Date().toISOString(),
   });
 
-  // Synchronisation Supabase si configuré
+  // Synchronisation Supabase Auth, Profils & Paramètres globaux si configuré
+  const fetchVerifiedSupabaseProfile = async (userId: string): Promise<UserAccount | null> => {
+    const client = getSupabaseClient();
+    if (!client) return null;
+
+    const { data: profile, error } = await client
+      .from('profiles')
+      .select('id, email, first_name, last_name, phone, address, city, country, role_slug, is_active, mfa_enabled, created_at')
+      .eq('id', userId)
+      .single();
+
+    if (error || !profile || !profile.is_active) {
+      return null;
+    }
+
+    const mappedUser: UserAccount = {
+      id: profile.id,
+      email: profile.email,
+      passwordHash: '',
+      firstName: profile.first_name ?? '',
+      lastName: profile.last_name ?? '',
+      phone: profile.phone ?? undefined,
+      address: profile.address ?? undefined,
+      city: profile.city ?? undefined,
+      country: profile.country ?? undefined,
+      role: profile.role_slug as UserRole,
+      isActive: Boolean(profile.is_active),
+      mfaEnabled: Boolean(profile.mfa_enabled),
+      createdAt: profile.created_at ?? new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    };
+
+    if (mappedUser.role === 'student') {
+      const { data: st } = await client
+        .from('students')
+        .select('*')
+        .eq('profile_id', userId)
+        .maybeSingle();
+      if (st) {
+        setSupabaseStudent({
+          id: st.id,
+          userId: st.profile_id,
+          studentCode: st.student_code,
+          firstName: st.first_name,
+          lastName: st.last_name,
+          birthDate: st.birth_date ?? '2000-01-01',
+          gender: st.gender ?? undefined,
+          phone: st.phone ?? '',
+          email: st.email,
+          address: st.address ?? '',
+          city: st.city ?? 'Port-de-Paix',
+          country: st.country ?? 'Haïti',
+          educationLevel: st.education_level ?? '',
+          termsAcceptedAt: st.terms_accepted_at ?? st.created_at ?? new Date().toISOString(),
+          status: (st.status as StudentStatus) ?? 'Nouveau',
+          favorites: [],
+          wishlist: [],
+          createdAt: st.created_at ?? new Date().toISOString(),
+        });
+      } else {
+        setSupabaseStudent(null);
+      }
+      setSupabaseInstructor(null);
+    } else if (mappedUser.role === 'instructor') {
+      const { data: inst } = await client
+        .from('instructors')
+        .select('*')
+        .eq('profile_id', userId)
+        .maybeSingle();
+      if (inst) {
+        setSupabaseInstructor({
+          id: inst.id,
+          userId: inst.profile_id,
+          fullName: inst.full_name,
+          email: inst.email ?? mappedUser.email,
+          phone: inst.phone ?? '',
+          title: inst.title ?? '',
+          specialties: Array.isArray(inst.specialties) ? inst.specialties : [],
+          bio: inst.bio ?? '',
+          yearsExperience: Number(inst.years_experience ?? 0),
+          isActive: Boolean(inst.is_active),
+        });
+      } else {
+        setSupabaseInstructor(null);
+      }
+      setSupabaseStudent(null);
+    } else {
+      setSupabaseStudent(null);
+      setSupabaseInstructor(null);
+    }
+
+    return mappedUser;
+  };
+
   useEffect(() => {
     const client = getSupabaseClient();
     if (!client) return;
+
+    let active = true;
+
     client
-      .from('courses')
-      .select('id')
-      .limit(1)
-      .then(() => {
-        // Connexion active vérifiée
+      .from('site_settings')
+      .select('*')
+      .eq('id', 1)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (!active || !data) return;
+        setDb((prev) => ({
+          ...prev,
+          siteSettings: normalizeSiteSettings(
+            {
+              institutionName: data.institution_name ?? prev.siteSettings.institutionName,
+              shortName: data.short_name ?? prev.siteSettings.shortName,
+              slogan: data.slogan ?? prev.siteSettings.slogan,
+              heroTitle: data.hero_title ?? prev.siteSettings.heroTitle,
+              heroSubtitle: data.hero_subtitle ?? prev.siteSettings.heroSubtitle,
+              aboutText: data.about_text ?? prev.siteSettings.aboutText,
+              address: data.address ?? prev.siteSettings.address,
+              mapUrl: data.map_url ?? prev.siteSettings.mapUrl,
+              phone: data.phone ?? prev.siteSettings.phone,
+              secondaryPhone: data.secondary_phone ?? prev.siteSettings.secondaryPhone,
+              email: data.email ?? prev.siteSettings.email,
+              defaultCurrency: data.default_currency ?? prev.siteSettings.defaultCurrency,
+              timezone: data.timezone ?? prev.siteSettings.timezone,
+              socialLinks: data.social_links ?? prev.siteSettings.socialLinks,
+              legalMentions: data.legal_mentions ?? prev.siteSettings.legalMentions,
+              privacyPolicy: data.privacy_policy ?? prev.siteSettings.privacyPolicy,
+              termsOfService: data.terms_of_service ?? prev.siteSettings.termsOfService,
+              certificateSignatory: data.certificate_signatory ?? prev.siteSettings.certificateSignatory,
+            },
+            prev.siteSettings
+          ),
+        }));
       });
+
+    client.auth.getSession().then(async ({ data }) => {
+      if (!active) return;
+      if (!data.session?.user) {
+        setSupabaseUser(null);
+        return;
+      }
+      const verified = await fetchVerifiedSupabaseProfile(data.session.user.id);
+      if (!active) return;
+      if (!verified) {
+        await client.auth.signOut();
+        setSupabaseUser(null);
+        setSession({ userId: null, mfaVerified: false });
+        return;
+      }
+      setSupabaseUser(verified);
+      setSession({ userId: verified.id, mfaVerified: verified.role === 'super_admin' });
+    });
+
+    const { data: authListener } = client.auth.onAuthStateChange(async (event, sbSession) => {
+      if (!active) return;
+      if (event === 'PASSWORD_RECOVERY') {
+        setIsPasswordRecoveryMode(true);
+      }
+      if (event === 'SIGNED_OUT' || !sbSession?.user) {
+        setSupabaseUser(null);
+        setSupabaseStudent(null);
+        setSupabaseInstructor(null);
+        setSession({ userId: null, mfaVerified: false });
+        return;
+      }
+      const verified = await fetchVerifiedSupabaseProfile(sbSession.user.id);
+      if (!active) return;
+      if (!verified) {
+        await client.auth.signOut();
+        setSupabaseUser(null);
+        setSession({ userId: null, mfaVerified: false });
+        return;
+      }
+      setSupabaseUser(verified);
+      setSession({ userId: verified.id, mfaVerified: verified.role === 'super_admin' });
+    });
+
+    return () => {
+      active = false;
+      authListener.subscription.unsubscribe();
+    };
   }, []);
 
   const loginPublic: CpaContextValue['loginPublic'] = async (email, password) => {
     const normalized = email.trim().toLowerCase();
+    const client = getSupabaseClient();
+
+    if (client) {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: normalized,
+        password,
+      });
+
+      if (error || !data.user) {
+        setDb((prev) => ({
+          ...prev,
+          securityEvents: [
+            {
+              id: makeId('sec'),
+              userEmail: normalized,
+              eventType: 'login_failed',
+              targetRoute: '/connexion',
+              details: 'Identifiants invalides',
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.securityEvents,
+          ],
+        }));
+        return { ok: false, error: 'Adresse e-mail ou mot de passe incorrect.' };
+      }
+
+      const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
+      if (!verifiedProfile) {
+        await client.auth.signOut();
+        return { ok: false, error: 'Ce compte est suspendu ou ne dispose pas de profil actif.' };
+      }
+
+      setSupabaseUser(verifiedProfile);
+      setSession({
+        userId: verifiedProfile.id,
+        mfaVerified: verifiedProfile.role === 'super_admin',
+      });
+      setDb((prev) => ({
+        ...prev,
+        securityEvents: [
+          {
+            id: makeId('sec'),
+            userEmail: verifiedProfile.email,
+            eventType: 'login_success',
+            targetRoute:
+              verifiedProfile.role === 'super_admin'
+                ? '/super-admin'
+                : verifiedProfile.role === 'instructor'
+                  ? '/formateur'
+                  : '/etudiant',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.securityEvents,
+        ],
+      }));
+
+      return { ok: true, role: verifiedProfile.role };
+    }
+
+    // Mode local (sans Supabase configuré)
     const user = db.users.find((u) => u.email.toLowerCase() === normalized);
     const hash = await hashPasswordSecure(password);
 
@@ -322,14 +687,17 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Ce compte a été suspendu par l’administration.' };
     }
 
-    if (user.role === 'super_admin' || user.role === 'admin') {
+    if (user.role === 'admin') {
       return {
         ok: false,
-        error: 'Les comptes d’administration doivent utiliser le portail privé dédié.',
+        error: 'Les comptes d’administration standards n’ont pas accès à cet espace.',
       };
     }
 
-    setSession({ userId: user.id, mfaVerified: false });
+    setSession({
+      userId: user.id,
+      mfaVerified: user.role === 'super_admin' && !user.mfaEnabled,
+    });
     setDb((prev) => ({
       ...prev,
       users: prev.users.map((u) =>
@@ -340,7 +708,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           id: makeId('sec'),
           userEmail: user.email,
           eventType: 'login_success',
-          targetRoute: user.role === 'instructor' ? '/formateur' : '/etudiant',
+          targetRoute:
+            user.role === 'super_admin'
+              ? '/super-admin'
+              : user.role === 'instructor'
+                ? '/formateur'
+                : '/etudiant',
           createdAt: new Date().toISOString(),
         },
         ...prev.securityEvents,
@@ -352,6 +725,78 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const loginSuperAdmin: CpaContextValue['loginSuperAdmin'] = async (email, password, mfaCode) => {
     const normalized = email.trim().toLowerCase();
+    const client = getSupabaseClient();
+
+    if (client) {
+      const { data, error } = await client.auth.signInWithPassword({
+        email: normalized,
+        password,
+      });
+
+      if (error || !data.user) {
+        setDb((prev) => ({
+          ...prev,
+          securityEvents: [
+            {
+              id: makeId('sec'),
+              userEmail: normalized,
+              eventType: 'login_failed',
+              targetRoute: '/super-admin',
+              details: 'Tentative de connexion Super Admin échouée',
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.securityEvents,
+          ],
+        }));
+        return { ok: false, error: 'Identifiants Super Administrateur invalides.' };
+      }
+
+      const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
+      if (!verifiedProfile || !verifiedProfile.isActive) {
+        await client.auth.signOut();
+        return { ok: false, error: 'Compte désactivé ou introuvable.' };
+      }
+
+      if (verifiedProfile.role !== 'super_admin') {
+        await client.auth.signOut();
+        setSupabaseUser(null);
+        setDb((prev) => ({
+          ...prev,
+          securityEvents: [
+            {
+              id: makeId('sec'),
+              userEmail: verifiedProfile.email,
+              eventType: 'unauthorized_access_attempt',
+              targetRoute: '/super-admin',
+              details: `Compte de rôle ${verifiedProfile.role} refusé sur /super-admin`,
+              createdAt: new Date().toISOString(),
+            },
+            ...prev.securityEvents,
+          ],
+        }));
+        return { ok: false, error: 'Accès refusé : seul le compte Super Administrateur est autorisé.' };
+      }
+
+      setSupabaseUser(verifiedProfile);
+      setSession({ userId: verifiedProfile.id, mfaVerified: true });
+      setDb((prev) => ({
+        ...prev,
+        securityEvents: [
+          {
+            id: makeId('sec'),
+            userEmail: verifiedProfile.email,
+            eventType: 'login_success',
+            targetRoute: '/super-admin',
+            createdAt: new Date().toISOString(),
+          },
+          ...prev.securityEvents,
+        ],
+      }));
+
+      return { ok: true };
+    }
+
+    // Mode local (sans Supabase configuré)
     const user = db.users.find((u) => u.email.toLowerCase() === normalized);
     const hash = await hashPasswordSecure(password);
 
@@ -373,7 +818,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Identifiants administrateur invalides.' };
     }
 
-    if (user.role !== 'super_admin' && user.role !== 'admin') {
+    if (user.role !== 'super_admin') {
       setDb((prev) => ({
         ...prev,
         securityEvents: [
@@ -388,15 +833,15 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...prev.securityEvents,
         ],
       }));
-      return { ok: false, error: 'Accès refusé : privilèges insuffisants.' };
+      return { ok: false, error: 'Accès refusé : seul le rôle Super Administrateur est autorisé.' };
     }
 
     if (!user.isActive) {
-      return { ok: false, error: 'Compte administrateur désactivé.' };
+      return { ok: false, error: 'Compte Super Administrateur désactivé.' };
     }
 
-    if (db.siteSettings.requireMfaForAdmins && user.mfaEnabled) {
-      if (!mfaCode || mfaCode.trim() !== (user.mfaCode || '')) {
+    if (db.siteSettings.requireMfaForAdmins && user.mfaEnabled && user.mfaCode) {
+      if (!mfaCode || mfaCode.trim() !== user.mfaCode) {
         setDb((prev) => ({
           ...prev,
           securityEvents: [
@@ -450,6 +895,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     password,
     mfaPin,
   }) => {
+    if (isSupabaseConfigured) {
+      return {
+        ok: false,
+        error: 'Le compte Super Administrateur est déjà géré dans Supabase Auth et ne peut pas être recréé ici.',
+      };
+    }
     if (hasSuperAdminAccount) {
       return { ok: false, error: 'Un Super Administrateur existe déjà.' };
     }
@@ -506,7 +957,57 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
+  const requestPasswordReset: CpaContextValue['requestPasswordReset'] = async (email) => {
+    const normalized = email.trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
+      return { ok: false, error: 'Veuillez saisir une adresse électronique valide.' };
+    }
+    const client = getSupabaseClient();
+    if (client) {
+      const { error } = await client.auth.resetPasswordForEmail(normalized, {
+        redirectTo: getRecoveryRedirectUrl(),
+      });
+      if (error) {
+        return {
+          ok: false,
+          error: 'Impossible d’envoyer la demande de réinitialisation pour le moment. Réessayez plus tard.',
+        };
+      }
+      return {
+        ok: true,
+        message: 'Si un compte correspond à cette adresse, un lien de réinitialisation vient d’être envoyé.',
+      };
+    }
+
+    return {
+      ok: true,
+      message: `Demande enregistrée. Si besoin d’assistance, contactez le secrétariat du CPA au ${db.siteSettings.phone}${
+        db.siteSettings.secondaryPhone ? ` / ${db.siteSettings.secondaryPhone}` : ''
+      }.`,
+    };
+  };
+
+  const completePasswordRecovery: CpaContextValue['completePasswordRecovery'] = async (newPassword) => {
+    if (newPassword.length < 8) {
+      return { ok: false, error: 'Le nouveau mot de passe doit contenir au moins 8 caractères.' };
+    }
+    const client = getSupabaseClient();
+    if (!client) {
+      return { ok: false, error: 'Réinitialisation en ligne indisponible en mode hors connexion.' };
+    }
+    const { error } = await client.auth.updateUser({ password: newPassword });
+    if (error) {
+      return { ok: false, error: 'Le lien a expiré ou le mot de passe n’a pas pu être mis à jour.' };
+    }
+    setIsPasswordRecoveryMode(false);
+    return { ok: true };
+  };
+
   const logout = () => {
+    const client = getSupabaseClient();
+    if (client) {
+      void client.auth.signOut();
+    }
     if (currentUser) {
       setDb((prev) => ({
         ...prev,
@@ -522,6 +1023,10 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ],
       }));
     }
+    setSupabaseUser(null);
+    setSupabaseStudent(null);
+    setSupabaseInstructor(null);
+    setIsPasswordRecoveryMode(false);
     setSession({ userId: null, mfaVerified: false });
   };
 
@@ -1873,6 +2378,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const createAdminUser: CpaContextValue['createAdminUser'] = async (input) => {
+    if (input.role === 'super_admin') {
+      return { ok: false, error: 'La création d’un nouveau compte Super Administrateur n’est pas autorisée.' };
+    }
     const email = input.email.trim().toLowerCase();
     if (db.users.some((u) => u.email.toLowerCase() === email)) {
       return { ok: false, error: 'Un compte existe déjà avec cet e-mail.' };
@@ -1889,19 +2397,23 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           passwordHash: hash,
           firstName: input.firstName.trim(),
           lastName: input.lastName.trim(),
-          role: input.role,
+          role: 'admin',
           isActive: true,
           mfaEnabled: false,
           createdAt: now,
         },
         ...prev.users,
       ],
-      auditLogs: [makeAudit('ADMIN_USER_CREATED', 'users', id, { email, role: input.role }), ...prev.auditLogs],
+      auditLogs: [makeAudit('ADMIN_USER_CREATED', 'users', id, { email, role: 'admin' }), ...prev.auditLogs],
     }));
     return { ok: true };
   };
 
   const updateUserRoleAndStatus = (userId: string, role: UserRole, isActive: boolean) => {
+    const targetUser = db.users.find((u) => u.id === userId);
+    if (targetUser?.role === 'super_admin' || role === 'super_admin') {
+      return;
+    }
     setDb((prev) => ({
       ...prev,
       users: prev.users.map((u) => (u.id === userId ? { ...u, role, isActive } : u)),
@@ -1942,11 +2454,42 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const saveSiteSettings = (settings: SiteSettings) => {
+    const cleanSettings: SiteSettings = {
+      ...settings,
+      address: settings.address.trim(),
+      mapUrl: settings.mapUrl?.trim() ?? '',
+      phone: settings.phone.trim(),
+      secondaryPhone: settings.secondaryPhone?.trim() ?? '',
+      email: settings.email.trim(),
+    };
+
     setDb((prev) => ({
       ...prev,
-      siteSettings: settings,
+      siteSettings: cleanSettings,
       auditLogs: [makeAudit('SITE_SETTINGS_UPDATED', 'site_settings', '1'), ...prev.auditLogs],
     }));
+
+    const client = getSupabaseClient();
+    if (client && currentUser?.role === 'super_admin') {
+      void client
+        .from('site_settings')
+        .update({
+          institution_name: cleanSettings.institutionName,
+          short_name: cleanSettings.shortName,
+          slogan: cleanSettings.slogan,
+          hero_title: cleanSettings.heroTitle,
+          hero_subtitle: cleanSettings.heroSubtitle,
+          about_text: cleanSettings.aboutText,
+          address: cleanSettings.address,
+          map_url: cleanSettings.mapUrl ?? '',
+          phone: cleanSettings.phone,
+          secondary_phone: cleanSettings.secondaryPhone ?? '',
+          email: cleanSettings.email,
+          default_currency: cleanSettings.defaultCurrency,
+          certificate_signatory: cleanSettings.certificateSignatory,
+        })
+        .eq('id', 1);
+    }
   };
 
   const purgeDemoData = () => {
@@ -1974,10 +2517,13 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sessionMfaVerified: session.mfaVerified,
         hasSuperAdminAccount,
         supabaseConnected: isSupabaseConfigured,
+        isPasswordRecoveryMode,
         hasPerm,
         loginPublic,
         loginSuperAdmin,
         bootstrapSuperAdmin,
+        requestPasswordReset,
+        completePasswordRecovery,
         logout,
         logUnauthorizedAccess,
         registerStudentAndEnroll,

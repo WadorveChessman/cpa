@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Menu, X } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
-import { CpaLogoMark, PWAInstallButton } from './DesignSystem';
+import { CpaLogoMark, CpaOfficialCoordinates, PWAInstallButton } from './DesignSystem';
 
 interface PublicLayoutProps {
   currentPath: string;
@@ -20,7 +20,7 @@ const PUBLIC_LINKS = [
 ];
 
 export const PublicLayout: React.FC<PublicLayoutProps> = ({ currentPath, onNavigate, children }) => {
-  const { db, currentUser, logout, supabaseConnected } = useCpa();
+  const { db, currentUser, logout } = useCpa();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const handleNav = (path: string) => {
@@ -211,14 +211,7 @@ export const PublicLayout: React.FC<PublicLayoutProps> = ({ currentPath, onNavig
             <p className="text-sm text-slate-400 leading-relaxed">
               {db.siteSettings.institutionName} — {db.siteSettings.slogan}
             </p>
-            <p className="text-xs text-slate-500">
-              {db.siteSettings.address} · {db.siteSettings.phone} · {db.siteSettings.email}
-            </p>
-            {!supabaseConnected && (
-              <p className="text-xs text-amber-400">
-                Environnement actif : Mode Démonstration Locale (données de test identifiées).
-              </p>
-            )}
+            <CpaOfficialCoordinates settings={db.siteSettings} dark compact />
           </div>
 
           <div>

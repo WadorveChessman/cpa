@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ShieldAlert, Trash2 } from 'lucide-react';
 import { useCpa } from '../../lib/cpaStore';
 import { ALL_PERMISSIONS } from '../../lib/seedData';
@@ -43,15 +43,18 @@ export const SuperAdminSystem: React.FC<{
   const [faqQ, setFaqQ] = useState('');
   const [faqA, setFaqA] = useState('');
 
-  // Nouvel administrateur
+  // Nouvel administrateur (rôle standard admin uniquement)
   const [admFirst, setAdmFirst] = useState('');
   const [admLast, setAdmLast] = useState('');
   const [admEmail, setAdmEmail] = useState('');
   const [admPass, setAdmPass] = useState('');
-  const [admRole, setAdmRole] = useState<'admin' | 'super_admin'>('admin');
 
   // Paramètres
   const [settingsDraft, setSettingsDraft] = useState<SiteSettings>(db.siteSettings);
+
+  useEffect(() => {
+    setSettingsDraft(db.siteSettings);
+  }, [db.siteSettings]);
 
   // Audit filter
   const [auditFilter, setAuditFilter] = useState('');
@@ -232,10 +235,10 @@ export const SuperAdminSystem: React.FC<{
                 lastName: admLast,
                 email: admEmail,
                 password: admPass,
-                role: admRole,
+                role: 'admin',
               });
               if (res.ok) {
-                setFeedback(`Compte ${admRole} créé pour ${admEmail}.`);
+                setFeedback(`Compte administrateur créé pour ${admEmail}.`);
                 setAdmFirst('');
                 setAdmLast('');
                 setAdmEmail('');
@@ -244,17 +247,13 @@ export const SuperAdminSystem: React.FC<{
                 setFeedback(res.error ?? 'Erreur');
               }
             }}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end text-xs"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end text-xs"
           >
             <input required value={admFirst} onChange={(e) => setAdmFirst(e.target.value)} placeholder="Prénom" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2" />
             <input required value={admLast} onChange={(e) => setAdmLast(e.target.value)} placeholder="Nom" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2" />
             <input type="email" required value={admEmail} onChange={(e) => setAdmEmail(e.target.value)} placeholder="E-mail" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2" />
             <input type="password" required minLength={8} value={admPass} onChange={(e) => setAdmPass(e.target.value)} placeholder="Mot de passe (8+)" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2" />
-            <select value={admRole} onChange={(e) => setAdmRole(e.target.value as 'admin' | 'super_admin')} className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-2">
-              <option value="admin">Administrateur</option>
-              <option value="super_admin">Super Administrateur</option>
-            </select>
-            <button type="submit" className="rounded-lg bg-blue-700 py-2 font-semibold text-white">Créer compte</button>
+            <button type="submit" className="rounded-lg bg-blue-700 py-2 font-semibold text-white">Créer compte admin</button>
           </form>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-x-auto">
@@ -268,31 +267,38 @@ export const SuperAdminSystem: React.FC<{
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {db.users.map((u) => (
-                  <tr key={u.id}>
-                    <td className="p-3.5 font-medium">{u.firstName} {u.lastName}</td>
-                    <td className="p-3.5 font-mono text-xs">{u.email}</td>
-                    <td className="p-3.5">
-                      <select
-                        value={u.role}
-                        onChange={(e) => updateUserRoleAndStatus(u.id, e.target.value as UserRole, u.isActive)}
-                        className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs"
-                      >
-                        <option value="super_admin">super_admin</option>
-                        <option value="admin">admin</option>
-                        <option value="instructor">instructor</option>
-                        <option value="student">student</option>
-                      </select>
-                    </td>
-                    <td className="p-3.5">
-                      <input
-                        type="checkbox"
-                        checked={u.isActive}
-                        onChange={(e) => updateUserRoleAndStatus(u.id, u.role, e.target.checked)}
-                      />
-                    </td>
-                  </tr>
-                ))}
+                {db.users.map((u) => {
+                  const isProtectedSuperAdmin = u.role === 'super_admin';
+                  return (
+                    <tr key={u.id}>
+                      <td className="p-3.5 font-medium">{u.firstName} {u.lastName}</td>
+                      <td className="p-3.5 font-mono text-xs">{u.email}</td>
+                      <td className="p-3.5">
+                        {isProtectedSuperAdmin ? (
+                          <span className="font-mono text-xs font-semibold text-blue-600">super_admin (protégé)</span>
+                        ) : (
+                          <select
+                            value={u.role}
+                            onChange={(e) => updateUserRoleAndStatus(u.id, e.target.value as UserRole, u.isActive)}
+                            className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs"
+                          >
+                            <option value="admin">admin</option>
+                            <option value="instructor">instructor</option>
+                            <option value="student">student</option>
+                          </select>
+                        )}
+                      </td>
+                      <td className="p-3.5">
+                        <input
+                          type="checkbox"
+                          disabled={isProtectedSuperAdmin}
+                          checked={u.isActive}
+                          onChange={(e) => updateUserRoleAndStatus(u.id, u.role, e.target.checked)}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -456,53 +462,66 @@ export const SuperAdminSystem: React.FC<{
           onSubmit={(e) => {
             e.preventDefault();
             saveSiteSettings(settingsDraft);
-            setFeedback('Paramètres globaux enregistrés.');
+            setFeedback('Coordonnées officielles et paramètres globaux enregistrés et appliqués à toute la plateforme.');
           }}
           className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5 max-w-3xl"
         >
-          <div className="flex items-center justify-between">
-            <h1 className="font-display text-2xl font-bold">Paramètres généraux de l’établissement</h1>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Paramètres généraux de l’établissement</h1>
+              <p className="text-xs text-slate-500 mt-1">
+                Gestion centralisée des coordonnées officielles : toute modification s’applique au pied de page, aux pages publiques, à l’inscription et aux documents PDF.
+              </p>
+            </div>
             <span className="font-mono text-xs text-slate-500">
-              Backend : {supabaseConnected ? 'Supabase Connecté' : 'Mode Démonstration Locale'}
+              Backend : {supabaseConnected ? 'Supabase Connecté' : 'Base locale navigateur'}
             </span>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div>
-              <label className="block font-medium mb-1">Nom officiel</label>
-              <input value={settingsDraft.institutionName} onChange={(e) => setSettingsDraft({ ...settingsDraft, institutionName: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <label htmlFor="set-inst-name" className="block font-medium mb-1">Nom officiel</label>
+              <input id="set-inst-name" required value={settingsDraft.institutionName} onChange={(e) => setSettingsDraft({ ...settingsDraft, institutionName: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block font-medium mb-1">Slogan</label>
-              <input value={settingsDraft.slogan} onChange={(e) => setSettingsDraft({ ...settingsDraft, slogan: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <label htmlFor="set-slogan" className="block font-medium mb-1">Slogan</label>
+              <input id="set-slogan" value={settingsDraft.slogan} onChange={(e) => setSettingsDraft({ ...settingsDraft, slogan: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block font-medium mb-1">Téléphone</label>
-              <input value={settingsDraft.phone} onChange={(e) => setSettingsDraft({ ...settingsDraft, phone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <label htmlFor="set-phone-1" className="block font-medium mb-1">Téléphone 1</label>
+              <input id="set-phone-1" required value={settingsDraft.phone} onChange={(e) => setSettingsDraft({ ...settingsDraft, phone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono" />
             </div>
             <div>
-              <label className="block font-medium mb-1">E-mail officiel</label>
-              <input value={settingsDraft.email} onChange={(e) => setSettingsDraft({ ...settingsDraft, email: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <label htmlFor="set-phone-2" className="block font-medium mb-1">Téléphone 2</label>
+              <input id="set-phone-2" value={settingsDraft.secondaryPhone ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, secondaryPhone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono" />
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="set-address" className="block font-medium mb-1">Adresse officielle</label>
+              <input id="set-address" required value={settingsDraft.address} onChange={(e) => setSettingsDraft({ ...settingsDraft, address: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block font-medium mb-1">Adresse</label>
-              <input value={settingsDraft.address} onChange={(e) => setSettingsDraft({ ...settingsDraft, address: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <label htmlFor="set-map-url" className="block font-medium mb-1">Lien cartographique (URL HTTPS, optionnel)</label>
+              <input id="set-map-url" type="url" placeholder="https://maps.google.com/..." value={settingsDraft.mapUrl ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, mapUrl: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block font-medium mb-1">Devise principale</label>
-              <select value={settingsDraft.defaultCurrency} onChange={(e) => setSettingsDraft({ ...settingsDraft, defaultCurrency: e.target.value as SiteSettings['defaultCurrency'] })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
+              <label htmlFor="set-email" className="block font-medium mb-1">E-mail officiel (optionnel)</label>
+              <input id="set-email" type="email" placeholder="Laisser vide si non configuré" value={settingsDraft.email} onChange={(e) => setSettingsDraft({ ...settingsDraft, email: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+            </div>
+            <div>
+              <label htmlFor="set-currency" className="block font-medium mb-1">Devise principale</label>
+              <select id="set-currency" value={settingsDraft.defaultCurrency} onChange={(e) => setSettingsDraft({ ...settingsDraft, defaultCurrency: e.target.value as SiteSettings['defaultCurrency'] })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
                 <option value="HTG">HTG (Gourde haïtienne)</option>
                 <option value="USD">USD (Dollar US)</option>
                 <option value="EUR">EUR (Euro)</option>
               </select>
             </div>
-            <div className="sm:col-span-2">
-              <label className="block font-medium mb-1">Titre Hero page d’accueil</label>
-              <input value={settingsDraft.heroTitle} onChange={(e) => setSettingsDraft({ ...settingsDraft, heroTitle: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+            <div>
+              <label htmlFor="set-signatory" className="block font-medium mb-1">Signataire des certificats</label>
+              <input id="set-signatory" value={settingsDraft.certificateSignatory} onChange={(e) => setSettingsDraft({ ...settingsDraft, certificateSignatory: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
             </div>
             <div className="sm:col-span-2">
-              <label className="block font-medium mb-1">Signataire des certificats</label>
-              <input value={settingsDraft.certificateSignatory} onChange={(e) => setSettingsDraft({ ...settingsDraft, certificateSignatory: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <label htmlFor="set-hero" className="block font-medium mb-1">Titre Hero page d’accueil</label>
+              <input id="set-hero" value={settingsDraft.heroTitle} onChange={(e) => setSettingsDraft({ ...settingsDraft, heroTitle: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
             </div>
           </div>
 

@@ -213,12 +213,6 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
               <span className="font-mono font-semibold text-blue-700">{currentStudent.studentCode}</span>
               <span aria-hidden="true">·</span>
               <StatusText status={currentStudent.status} tone={getStatusTone(currentStudent.status)} />
-              {currentStudent.isDemo && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-amber-700 font-medium">Compte Démonstration</span>
-                </>
-              )}
             </div>
           </div>
         </div>

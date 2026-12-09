@@ -1,8 +1,11 @@
 import React from 'react';
 import { Printer, X } from 'lucide-react';
 import type { Certificate, Course, Payment, SiteSettings, Student } from '../types/cpa';
-import { formatMoney } from '../lib/domainRules';
+import { formatMoney, formatOfficialCoordinatesLine, formatTelHref } from '../lib/domainRules';
 import { QrCodeCanvas } from './QrCodeCanvas';
+
+const RAW_BASE = import.meta.env.BASE_URL || '/';
+const BASE_PREFIX = RAW_BASE === '/' ? '' : RAW_BASE.replace(/\/+$/, '');
 
 export const PrintableReceiptModal: React.FC<{
   payment: Payment;
@@ -41,10 +44,29 @@ export const PrintableReceiptModal: React.FC<{
         <div className="p-8 space-y-6 text-slate-900">
           <div className="flex items-start justify-between border-b border-slate-200 pb-6">
             <div>
-              <p className="font-display text-xl font-bold text-slate-900">{settings.institutionName}</p>
+              <p className="font-display text-xl font-bold text-slate-900">
+                {settings.institutionName} ({settings.shortName})
+              </p>
               <p className="text-xs text-slate-500 mt-1">{settings.slogan}</p>
-              <p className="text-xs text-slate-500 mt-1">
-                {settings.address} · {settings.phone} · {settings.email}
+              <p className="text-xs text-slate-600 mt-1">{settings.address}</p>
+              <p className="text-xs text-slate-600 mt-0.5 font-mono flex flex-wrap items-center gap-x-1.5">
+                <a href={formatTelHref(settings.phone)} className="hover:underline">
+                  {settings.phone}
+                </a>
+                {settings.secondaryPhone && (
+                  <>
+                    <span aria-hidden="true">/</span>
+                    <a href={formatTelHref(settings.secondaryPhone)} className="hover:underline">
+                      {settings.secondaryPhone}
+                    </a>
+                  </>
+                )}
+                {settings.email?.trim() && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{settings.email.trim()}</span>
+                  </>
+                )}
               </p>
             </div>
             <div className="text-right">
@@ -118,7 +140,8 @@ export const PrintableCertificateModal: React.FC<{
   settings: SiteSettings;
   onClose: () => void;
 }> = ({ certificate, settings, onClose }) => {
-  const verifyUrl = `${window.location.origin}/certificats?code=${encodeURIComponent(certificate.certificateNumber)}`;
+  const verifyUrl = `${window.location.origin}${BASE_PREFIX}/certificats?code=${encodeURIComponent(certificate.certificateNumber)}`;
+  const coordsLine = formatOfficialCoordinatesLine(settings);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 overflow-y-auto">
@@ -152,9 +175,12 @@ export const PrintableCertificateModal: React.FC<{
             <div className="flex items-center justify-between border-b border-slate-200 pb-6">
               <div>
                 <p className="font-display text-2xl font-extrabold tracking-tight text-slate-900">
-                  {settings.institutionName}
+                  {settings.institutionName} ({settings.shortName})
                 </p>
                 <p className="text-xs text-slate-500 mt-1">{settings.slogan}</p>
+                {coordsLine && (
+                  <p className="text-[11px] text-slate-500 mt-1">{coordsLine}</p>
+                )}
               </div>
               <div className="text-right">
                 <p className="text-xs text-slate-500">Numéro de certificat</p>

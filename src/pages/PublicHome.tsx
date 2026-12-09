@@ -255,7 +255,6 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
                       </div>
                       <p className="text-xs text-slate-500 mt-0.5">
                         {moduleCount} {moduleCount > 1 ? 'modules' : 'module'}
-                        {course.isDemo ? ' · Démonstration' : ''}
                       </p>
                     </div>
                     <button
@@ -408,7 +407,6 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
                       <span>{t.authorRole}</span>
                       <span aria-hidden="true">·</span>
                       <span>{t.outcomeSummary}</span>
-                      {t.isDemo && <span className="text-amber-700 font-medium">· Exemple de démonstration</span>}
                     </footer>
                   </blockquote>
                 ))}
@@ -431,7 +429,6 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
                     <span className="font-medium text-blue-700">{item.category}</span>
                     <span aria-hidden="true">·</span>
                     <span className="font-mono">{item.publishedAt}</span>
-                    {item.isDemo && <span className="text-amber-700">· Démonstration</span>}
                   </div>
                   <h3 className="font-display text-base font-bold text-slate-900">{item.title}</h3>
                   <p className="text-sm text-slate-600">{item.excerpt}</p>

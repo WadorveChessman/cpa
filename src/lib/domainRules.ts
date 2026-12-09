@@ -495,3 +495,62 @@ export function formatMoney(amount: number, currency = 'HTG'): string {
   }).format(Math.round(amount));
   return `${formatted} ${currency}`;
 }
+
+/**
+ * Formate un numéro de téléphone vers une URI tel: valide (ex: +509 3355 1309 -> tel:+50933551309)
+ */
+export function formatTelHref(phone: string): string {
+  const cleaned = phone.replace(/[^\d+]/g, '');
+  if (!cleaned) return '';
+  return `tel:${cleaned}`;
+}
+
+/**
+ * Valide qu'une URL cartographique utilise uniquement le protocole HTTPS sécurisé
+ */
+export function sanitizeMapUrl(url?: string): string | null {
+  if (!url) return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Formate la ligne synthétique des coordonnées officielles de l'établissement (sans inventer d'email)
+ */
+export function formatOfficialCoordinatesLine(settings: {
+  address: string;
+  phone: string;
+  secondaryPhone?: string;
+  email?: string;
+}): string {
+  const parts = [
+    settings.address?.trim(),
+    settings.phone?.trim(),
+    settings.secondaryPhone?.trim(),
+    settings.email?.trim(),
+  ].filter((part): part is string => Boolean(part));
+  return parts.join(' · ');
+}
+
+/**
+ * Contrôle strict : seul un compte actif disposant réellement du rôle super_admin peut accéder à /super-admin
+ */
+export function canAccessSuperAdmin(
+  user: { role: UserRole; isActive: boolean; mfaEnabled?: boolean } | null | undefined,
+  options: { requireMfa: boolean; mfaVerified: boolean }
+): boolean {
+  if (!user || !user.isActive) return false;
+  if (user.role !== 'super_admin') return false;
+  if (options.requireMfa && user.mfaEnabled && !options.mfaVerified) return false;
+  return true;
+}
+

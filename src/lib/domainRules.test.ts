@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canAccessSuperAdmin,
   canStudentAccessCourse,
   checkCertificateEligibility,
   computeCourseProgress,
   computeFinancialSummary,
   computeSuperAdminMetrics,
+  formatOfficialCoordinatesLine,
+  formatTelHref,
   generateNextStudentCode,
   gradeExamSubmission,
   roleHasPermission,
+  sanitizeMapUrl,
 } from './domainRules';
 import type {
   Course,
@@ -69,7 +73,7 @@ const sampleStudent: Student = {
   phone: '+509 3700-0000',
   email: 'jean@cpa.test',
   address: 'Delmas 33',
-  city: 'Port-au-Prince',
+  city: 'Port-de-Paix',
   country: 'Haïti',
   educationLevel: 'Baccalauréat',
   termsAcceptedAt: '2026-12-01T00:00:00Z',
@@ -385,17 +389,90 @@ test('computeSuperAdminMetrics aggregates real data accurately without hardcoded
   assert.equal(metrics.pendingPayments, 1);
 });
 
-test('demo password hash matches DemoCpa2027! and seed state has zero hardcoded admins', async () => {
-  const { createInitialCpaState, DEMO_ACCOUNT_PASSWORD_HASH } = await import('./seedData');
-  const data = new TextEncoder().encode('cpa-aliane-v8:DemoCpa2027!');
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', data);
-  const hex = Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('');
-  assert.equal(hex, DEMO_ACCOUNT_PASSWORD_HASH);
+test('official coordinate link formatters sanitize map URLs and format tel: links safely', () => {
+  assert.equal(formatTelHref('+509 3355 1309'), 'tel:+50933551309');
+  assert.equal(formatTelHref('+509 4035 5128'), 'tel:+50940355128');
+  assert.equal(formatTelHref(''), '');
 
-  const initial = createInitialCpaState();
-  const adminAccounts = initial.users.filter((u) => u.role === 'super_admin' || u.role === 'admin');
-  assert.equal(adminAccounts.length, 0);
+  assert.equal(sanitizeMapUrl('https://maps.google.com/?q=Port-de-Paix'), 'https://maps.google.com/?q=Port-de-Paix');
+  assert.equal(sanitizeMapUrl('javascript:alert(1)'), null);
+  assert.equal(sanitizeMapUrl('http://insecure.example.com'), null);
+  assert.equal(sanitizeMapUrl(''), null);
+
+  assert.equal(
+    formatOfficialCoordinatesLine({
+      address: 'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti',
+      phone: '+509 3355 1309',
+      secondaryPhone: '+509 4035 5128',
+      email: '',
+    }),
+    'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti · +509 3355 1309 · +509 4035 5128'
+  );
 });
+
+test('canAccessSuperAdmin strictly enforces super_admin role and active status', () => {
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'super_admin', isActive: true, mfaEnabled: false },
+      { requireMfa: true, mfaVerified: false }
+    ),
+    true
+  );
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'super_admin', isActive: true, mfaEnabled: true },
+      { requireMfa: true, mfaVerified: false }
+    ),
+    false
+  );
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'super_admin', isActive: true, mfaEnabled: true },
+      { requireMfa: true, mfaVerified: true }
+    ),
+    true
+  );
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'admin', isActive: true, mfaEnabled: false },
+      { requireMfa: false, mfaVerified: true }
+    ),
+    false
+  );
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'instructor', isActive: true },
+      { requireMfa: false, mfaVerified: true }
+    ),
+    false
+  );
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'student', isActive: true },
+      { requireMfa: false, mfaVerified: true }
+    ),
+    false
+  );
+  assert.equal(
+    canAccessSuperAdmin(
+      { role: 'super_admin', isActive: false },
+      { requireMfa: false, mfaVerified: true }
+    ),
+    false
+  );
+});
+
+test('seed state contains official CPA coordinates and zero demo login accounts or hardcoded admins', async () => {
+  const { createInitialCpaState } = await import('./seedData');
+  const initial = createInitialCpaState();
+
+  assert.equal(initial.users.length, 0);
+  assert.equal(initial.students.length, 0);
+  assert.equal(initial.siteSettings.address, 'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti');
+  assert.equal(initial.siteSettings.phone, '+509 3355 1309');
+  assert.equal(initial.siteSettings.secondaryPhone, '+509 4035 5128');
+  assert.equal(initial.siteSettings.email, '');
+  assert.deepEqual(initial.siteSettings.socialLinks, {});
+});
+
 

@@ -52,8 +52,8 @@ ON CONFLICT (code) DO NOTHING;
 
 INSERT INTO public.site_settings (
   id, institution_name, short_name, slogan, hero_title, hero_subtitle,
-  about_text, address, phone, email, default_currency, timezone, language,
-  certificate_signatory
+  about_text, address, map_url, phone, secondary_phone, email,
+  default_currency, timezone, language, social_links, certificate_signatory
 ) VALUES (
   1,
   'Centre Professionnel Aliane',
@@ -62,11 +62,14 @@ INSERT INTO public.site_settings (
   'Formez-vous aux métiers d''avenir avec rigueur et pratique.',
   'Le Centre Professionnel Aliane (CPA) réunit formation technique en atelier, accompagnement personnalisé et environnement d''apprentissage numérique moderne.',
   'Établissement de référence dédié à la formation professionnelle, technique et numérique, le CPA prépare les apprenants aux exigences réelles du marché du travail.',
-  'Port-au-Prince, Haïti',
-  '+509 0000-0000',
-  'contact@cpa-aliane.edu',
+  'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti',
+  '',
+  '+509 3355 1309',
+  '+509 4035 5128',
+  '',
   'HTG',
   'America/Port-au-Prince',
   'fr',
+  '{}'::JSONB,
   'Direction Générale — Centre Professionnel Aliane'
 ) ON CONFLICT (id) DO NOTHING;

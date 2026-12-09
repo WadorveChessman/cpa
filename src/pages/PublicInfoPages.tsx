@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Award, CheckCircle2, Mail, MapPin, Phone, Search, ShieldCheck, XCircle } from 'lucide-react';
+import { Award, CheckCircle2, Search, ShieldCheck, XCircle } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
+import { CpaOfficialCoordinates } from '../components/DesignSystem';
 import { PrintableCertificateModal } from '../components/PrintableDocuments';
 
 export const HowItWorksPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => (
@@ -80,7 +81,6 @@ export const InstructorsPage: React.FC<{ onNavigate: (path: string) => void }> =
                   <p className="text-xs font-medium text-blue-700 mt-0.5">{inst.title}</p>
                   <p className="text-xs text-slate-500 mt-1">
                     {inst.yearsExperience} ans d’expérience · {inst.specialties.join(' · ')}
-                    {inst.isDemo ? ' · Démonstration' : ''}
                   </p>
                 </div>
                 <p className="text-sm text-slate-600 leading-relaxed">{inst.bio}</p>
@@ -155,7 +155,7 @@ export const CertificationsPublicPage: React.FC = () => {
             type="text"
             value={queryCode}
             onChange={(e) => setQueryCode(e.target.value)}
-            placeholder="Ex : CPA-CERT-2027-DEMO01"
+            placeholder="Ex : CPA-CERT-2027-000001"
             className="w-full rounded-lg border border-slate-300 pl-10 pr-4 py-2.5 text-sm font-mono focus:outline-2 focus:outline-blue-600"
           />
         </div>
@@ -257,6 +257,12 @@ export const AboutPage: React.FC = () => {
         <p>
           L’établissement associe des parcours techniques manuels (électricité, plomberie, carrelage, construction, mécanique automobile) à des filières tertiaires et numériques (informatique, bureautique, gestion, développement logiciel).
         </p>
+        <div className="pt-4 border-t border-slate-100 space-y-2">
+          <h2 className="font-display text-base font-bold text-slate-900">
+            Coordonnées officielles de l’établissement
+          </h2>
+          <CpaOfficialCoordinates settings={db.siteSettings} />
+        </div>
         <p className="pt-2 text-xs text-slate-500">
           Architecture numérique CPA Platform 8.0 réalisée par ING. WORVENSKY-WADSON PIERRE.
         </p>
@@ -290,19 +296,11 @@ export const ContactPage: React.FC = () => {
         <p className="text-sm text-slate-600">
           Une question sur une formation, les horaires ou les modalités de paiement ? Écrivez-nous directement.
         </p>
-        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3 text-sm text-slate-700">
-          <p className="flex items-center gap-2.5">
-            <MapPin className="w-4 h-4 text-blue-700 shrink-0" />
-            <span>{db.siteSettings.address}</span>
+        <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-3">
+          <p className="font-display text-sm font-bold text-slate-900">
+            {db.siteSettings.institutionName} ({db.siteSettings.shortName})
           </p>
-          <p className="flex items-center gap-2.5">
-            <Phone className="w-4 h-4 text-blue-700 shrink-0" />
-            <span className="font-mono">{db.siteSettings.phone}</span>
-          </p>
-          <p className="flex items-center gap-2.5">
-            <Mail className="w-4 h-4 text-blue-700 shrink-0" />
-            <span>{db.siteSettings.email}</span>
-          </p>
+          <CpaOfficialCoordinates settings={db.siteSettings} />
         </div>
       </div>
 

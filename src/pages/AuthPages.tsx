@@ -1,15 +1,30 @@
 import React, { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2 } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
 import { computeFinancialSummary, formatMoney } from '../lib/domainRules';
+import { CpaLogoMark, CpaOfficialCoordinates } from '../components/DesignSystem';
 import type { PaymentMethodCode } from '../types/cpa';
 
 export const LoginPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
-  const { loginPublic } = useCpa();
+  const {
+    db,
+    loginPublic,
+    requestPasswordReset,
+    completePasswordRecovery,
+    isPasswordRecoveryMode,
+  } = useCpa();
+
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // Réinitialisation mot de passe
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetMessage, setResetMessage] = useState<string | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -21,111 +36,230 @@ export const LoginPage: React.FC<{ onNavigate: (path: string) => void }> = ({ on
       setError(res.error ?? 'Connexion impossible.');
       return;
     }
-    onNavigate(res.role === 'instructor' ? '/formateur' : '/etudiant');
+    if (res.role === 'super_admin') {
+      onNavigate('/super-admin');
+    } else if (res.role === 'instructor') {
+      onNavigate('/formateur');
+    } else {
+      onNavigate('/etudiant');
+    }
+  };
+
+  const handleForgotSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResetMessage(null);
+    setLoading(true);
+    const res = await requestPasswordReset(email);
+    setLoading(false);
+    if (!res.ok) {
+      setError(res.error ?? 'Impossible de traiter la demande.');
+      return;
+    }
+    setResetMessage(res.message ?? 'Demande envoyée.');
+  };
+
+  const handleRecoveryUpdate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setResetMessage(null);
+    setLoading(true);
+    const res = await completePasswordRecovery(newPassword);
+    setLoading(false);
+    if (!res.ok) {
+      setError(res.error ?? 'Mise à jour impossible.');
+      return;
+    }
+    setNewPassword('');
+    setResetMessage('Votre mot de passe a été mis à jour. Vous pouvez maintenant vous connecter.');
   };
 
   return (
-    <div className="mx-auto max-w-md px-4 py-14">
-      <div className="rounded-xl border border-slate-200 bg-white p-8 space-y-6">
-        <div>
-          <h1 className="font-display text-2xl font-bold text-slate-900">Connexion à votre espace</h1>
-          <p className="text-sm text-slate-600 mt-1">
-            Accédez à vos formations, cours en ligne, examens et certificats.
+    <div className="mx-auto max-w-md px-4 py-14 sm:py-20">
+      <div className="rounded-2xl border border-slate-200 bg-white p-8 shadow-sm space-y-6">
+        <div className="text-center space-y-3">
+          <div className="flex justify-center">
+            <CpaLogoMark label="" />
+          </div>
+          <p className="text-xs font-semibold uppercase tracking-widest text-blue-700">
+            {db.siteSettings.institutionName}
           </p>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            {isPasswordRecoveryMode
+              ? 'Nouveau mot de passe'
+              : forgotMode
+                ? 'Réinitialiser le mot de passe'
+                : 'Bienvenue sur votre espace'}
+          </h1>
         </div>
 
         {error && (
-          <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-center gap-2">
+          <div
+            role="alert"
+            className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800 flex items-center gap-2"
+          >
             <AlertCircle className="w-4 h-4 shrink-0" />
             <span>{error}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="login-email" className="block text-xs font-medium text-slate-700 mb-1">
-              Adresse e-mail
-            </label>
-            <input
-              id="login-email"
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
-            />
+        {resetMessage && (
+          <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{resetMessage}</span>
           </div>
-          <div>
-            <label htmlFor="login-password" className="block text-xs font-medium text-slate-700 mb-1">
-              Mot de passe
-            </label>
-            <input
-              id="login-password"
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
-          >
-            {loading ? 'Vérification...' : 'Se connecter'}
-          </button>
-        </form>
+        )}
 
-        <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 space-y-2">
-          <p className="font-semibold text-slate-800">Comptes de démonstration identifiés :</p>
-          <div className="space-y-1">
-            <p>
-              Étudiant : <span className="font-mono">etudiant.demo@cpa-aliane.edu</span> · Mot de passe :{' '}
-              <span className="font-mono">DemoCpa2027!</span>
-            </p>
-            <p>
-              Formateur : <span className="font-mono">formateur.demo@cpa-aliane.edu</span> · Mot de passe :{' '}
-              <span className="font-mono">DemoCpa2027!</span>
-            </p>
-          </div>
-          <div className="flex gap-2 pt-1">
+        {isPasswordRecoveryMode ? (
+          <form onSubmit={handleRecoveryUpdate} className="space-y-4">
+            <div>
+              <label htmlFor="recovery-password" className="block text-xs font-medium text-slate-700 mb-1">
+                Nouveau mot de passe
+              </label>
+              <div className="relative">
+                <input
+                  id="recovery-password"
+                  type={showNewPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 pl-3.5 pr-10 py-2.5 text-sm focus:outline-2 focus:outline-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowNewPassword((v) => !v)}
+                  aria-label={showNewPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800"
+                >
+                  {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
             <button
-              type="button"
-              onClick={() => {
-                setEmail('etudiant.demo@cpa-aliane.edu');
-                setPassword('DemoCpa2027!');
-              }}
-              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100"
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
             >
-              Remplir Étudiant Démo
+              {loading ? 'Enregistrement...' : 'Enregistrer le mot de passe'}
             </button>
+          </form>
+        ) : forgotMode ? (
+          <form onSubmit={handleForgotSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="reset-email" className="block text-xs font-medium text-slate-700 mb-1">
+                Adresse électronique
+              </label>
+              <input
+                id="reset-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-2 focus:outline-blue-600"
+              />
+            </div>
             <button
-              type="button"
-              onClick={() => {
-                setEmail('formateur.demo@cpa-aliane.edu');
-                setPassword('DemoCpa2027!');
-              }}
-              className="rounded border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium hover:bg-slate-100"
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
             >
-              Remplir Formateur Démo
+              {loading ? 'Envoi...' : 'Envoyer le lien de réinitialisation'}
             </button>
-          </div>
-        </div>
+            <div className="text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotMode(false);
+                  setError(null);
+                  setResetMessage(null);
+                }}
+                className="text-xs font-medium text-blue-700 hover:underline"
+              >
+                Retour à la connexion
+              </button>
+            </div>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="login-email" className="block text-xs font-medium text-slate-700 mb-1">
+                Adresse électronique
+              </label>
+              <input
+                id="login-email"
+                type="email"
+                required
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm focus:outline-2 focus:outline-blue-600"
+              />
+            </div>
 
-        <p className="text-center text-xs text-slate-600">
-          Pas encore inscrit(e) ?{' '}
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label htmlFor="login-password" className="block text-xs font-medium text-slate-700">
+                  Mot de passe
+                </label>
+                <a
+                  href="#mot-de-passe-oublie"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setForgotMode(true);
+                    setError(null);
+                    setResetMessage(null);
+                  }}
+                  className="text-xs font-medium text-blue-700 hover:underline"
+                >
+                  Mot de passe oublié ?
+                </a>
+              </div>
+              <div className="relative">
+                <input
+                  id="login-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 pl-3.5 pr-10 py-2.5 text-sm focus:outline-2 focus:outline-blue-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-800"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
+            >
+              {loading ? 'Vérification...' : 'Se connecter'}
+            </button>
+          </form>
+        )}
+
+        <div className="pt-2 border-t border-slate-100 text-center">
           <a
-            href="/inscription"
+            href="/"
             onClick={(e) => {
               e.preventDefault();
-              onNavigate('/inscription');
+              onNavigate('/');
             }}
-            className="font-semibold text-blue-700 hover:underline"
+            className="text-xs font-medium text-slate-600 hover:text-slate-900 hover:underline"
           >
-            Créer mon dossier étudiant
+            Retour à l’accueil
           </a>
-        </p>
+        </div>
       </div>
     </div>
   );
@@ -147,7 +281,7 @@ export const RegisterPage: React.FC<{
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [address, setAddress] = useState('');
-  const [city, setCity] = useState('Port-au-Prince');
+  const [city, setCity] = useState('Port-de-Paix');
   const [country, setCountry] = useState('Haïti');
   const [educationLevel, setEducationLevel] = useState('Baccalauréat / Secondaire');
   const [courseId, setCourseId] = useState(initialCourseId || publishedCourses[0]?.id || '');
@@ -449,39 +583,48 @@ export const RegisterPage: React.FC<{
           </div>
         </div>
 
-        {/* Récapitulatif financier dynamique */}
-        <aside className="lg:col-span-4 rounded-xl border border-slate-200 bg-white p-6 space-y-4 sticky top-24">
-          <h2 className="font-display text-lg font-bold text-slate-900">Récapitulatif financier</h2>
-          {selectedCourse && summary ? (
-            <div className="space-y-3 text-sm">
-              <p className="font-semibold text-slate-900">{selectedCourse.title}</p>
-              <dl className="divide-y divide-slate-100">
-                <div className="py-2 flex justify-between">
-                  <dt className="text-slate-500">Frais de scolarité</dt>
-                  <dd className="font-mono tabular-nums">{formatMoney(summary.tuitionBase, selectedCourse.currency)}</dd>
-                </div>
-                <div className="py-2 flex justify-between">
-                  <dt className="text-slate-500">Frais d’inscription</dt>
-                  <dd className="font-mono tabular-nums">{formatMoney(summary.registrationFee, selectedCourse.currency)}</dd>
-                </div>
-                {summary.discountAmount > 0 && (
-                  <div className="py-2 flex justify-between text-emerald-700">
-                    <dt>Remise ({activeDiscount?.code})</dt>
-                    <dd className="font-mono tabular-nums">-{formatMoney(summary.discountAmount, selectedCourse.currency)}</dd>
+        {/* Récapitulatif financier & Coordonnées CPA */}
+        <aside className="lg:col-span-4 space-y-4 sticky top-24">
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">Récapitulatif financier</h2>
+            {selectedCourse && summary ? (
+              <div className="space-y-3 text-sm">
+                <p className="font-semibold text-slate-900">{selectedCourse.title}</p>
+                <dl className="divide-y divide-slate-100">
+                  <div className="py-2 flex justify-between">
+                    <dt className="text-slate-500">Frais de scolarité</dt>
+                    <dd className="font-mono tabular-nums">{formatMoney(summary.tuitionBase, selectedCourse.currency)}</dd>
                   </div>
-                )}
-                <div className="py-3 flex justify-between font-bold text-slate-900">
-                  <dt>Total net à régler</dt>
-                  <dd className="font-mono text-base tabular-nums">{formatMoney(summary.netTotalDue, selectedCourse.currency)}</dd>
-                </div>
-              </dl>
-              <p className="text-xs text-slate-500">
-                Moyens acceptés : {enabledPaymentMethods.map((m) => m.name).join(', ')}.
-              </p>
-            </div>
-          ) : (
-            <p className="text-sm text-slate-500">Sélectionnez une formation pour afficher le détail.</p>
-          )}
+                  <div className="py-2 flex justify-between">
+                    <dt className="text-slate-500">Frais d’inscription</dt>
+                    <dd className="font-mono tabular-nums">{formatMoney(summary.registrationFee, selectedCourse.currency)}</dd>
+                  </div>
+                  {summary.discountAmount > 0 && (
+                    <div className="py-2 flex justify-between text-emerald-700">
+                      <dt>Remise ({activeDiscount?.code})</dt>
+                      <dd className="font-mono tabular-nums">-{formatMoney(summary.discountAmount, selectedCourse.currency)}</dd>
+                    </div>
+                  )}
+                  <div className="py-3 flex justify-between font-bold text-slate-900">
+                    <dt>Total net à régler</dt>
+                    <dd className="font-mono text-base tabular-nums">{formatMoney(summary.netTotalDue, selectedCourse.currency)}</dd>
+                  </div>
+                </dl>
+                <p className="text-xs text-slate-500">
+                  Moyens acceptés : {enabledPaymentMethods.map((m) => m.name).join(', ')}.
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm text-slate-500">Sélectionnez une formation pour afficher le détail.</p>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-5 space-y-2.5">
+            <h3 className="font-display text-sm font-bold text-slate-900">
+              Assistance &amp; Secrétariat {db.siteSettings.shortName}
+            </h3>
+            <CpaOfficialCoordinates settings={db.siteSettings} compact />
+          </div>
         </aside>
       </form>
     </div>

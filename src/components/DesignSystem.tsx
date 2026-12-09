@@ -1,8 +1,13 @@
 import React, { useState } from 'react';
-import { BookOpen, Download, WifiOff } from 'lucide-react';
+import { BookOpen, Download, Mail, MapPin, Phone, WifiOff } from 'lucide-react';
 import { resolveAppAssetUrl, useOnlineStatus, usePWAInstall } from '../lib/pwa';
+import { formatTelHref, sanitizeMapUrl } from '../lib/domainRules';
+import type { SiteSettings } from '../types/cpa';
 
-export const CpaLogoMark: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
+export const CpaLogoMark: React.FC<{ dark?: boolean; label?: string }> = ({
+  dark = false,
+  label = 'CPA · Aliane',
+}) => (
   <span className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
     <svg
       width="28"
@@ -29,10 +34,75 @@ export const CpaLogoMark: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
       <rect x="7" y="23" width="18" height="2" rx="1" fill="#D97706" />
     </svg>
     <span className={`font-display text-base font-bold tracking-tight ${dark ? 'text-white' : 'text-slate-900'}`}>
-      CPA · Aliane
+      {label}
     </span>
   </span>
 );
+
+export const CpaOfficialCoordinates: React.FC<{
+  settings: SiteSettings;
+  dark?: boolean;
+  compact?: boolean;
+}> = ({ settings, dark = false, compact = false }) => {
+  const safeMapUrl = sanitizeMapUrl(settings.mapUrl);
+  const phone1Href = formatTelHref(settings.phone);
+  const phone2Href = settings.secondaryPhone ? formatTelHref(settings.secondaryPhone) : '';
+  const emailValue = settings.email?.trim();
+
+  const textCls = dark ? 'text-slate-400' : 'text-slate-700';
+  const linkCls = dark
+    ? 'text-slate-300 hover:text-white underline-offset-2 hover:underline'
+    : 'text-slate-800 hover:text-blue-700 underline-offset-2 hover:underline';
+  const iconCls = dark ? 'w-3.5 h-3.5 text-blue-400 shrink-0' : 'w-4 h-4 text-blue-700 shrink-0';
+
+  return (
+    <div className={compact ? 'space-y-1.5 text-xs' : 'space-y-3 text-sm'}>
+      <div className={`flex items-start gap-2 ${textCls}`}>
+        <MapPin className={`${iconCls} mt-0.5`} aria-hidden="true" />
+        {safeMapUrl ? (
+          <a
+            href={safeMapUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={linkCls}
+          >
+            {settings.address}
+          </a>
+        ) : (
+          <span>{settings.address}</span>
+        )}
+      </div>
+
+      {phone1Href && (
+        <div className={`flex items-center gap-2 ${textCls}`}>
+          <Phone className={iconCls} aria-hidden="true" />
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono">
+            <a href={phone1Href} className={linkCls}>
+              {settings.phone}
+            </a>
+            {phone2Href && settings.secondaryPhone && (
+              <>
+                <span aria-hidden="true" className="text-slate-400">/</span>
+                <a href={phone2Href} className={linkCls}>
+                  {settings.secondaryPhone}
+                </a>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {emailValue && (
+        <div className={`flex items-center gap-2 ${textCls}`}>
+          <Mail className={iconCls} aria-hidden="true" />
+          <a href={`mailto:${emailValue}`} className={linkCls}>
+            {emailValue}
+          </a>
+        </div>
+      )}
+    </div>
+  );
+};
 
 export const SafeCourseImage: React.FC<{
   src?: string;
