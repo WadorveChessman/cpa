@@ -5,10 +5,24 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
 }
 
+export function resolveAppAssetUrl(url: string): string {
+  if (!url) return url;
+  if (/^(https?:|data:|blob:)/i.test(url)) return url;
+  const rawBase = import.meta.env.BASE_URL || '/';
+  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  if (url.startsWith('/')) {
+    if (base !== '/' && url.startsWith(base)) return url;
+    return `${base}${url.slice(1)}`;
+  }
+  return `${base}${url}`;
+}
+
 export function registerServiceWorker(): void {
   if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+      const rawBase = import.meta.env.BASE_URL || '/';
+      const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+      navigator.serviceWorker.register(`${base}sw.js`).catch(() => undefined);
     });
   }
 }

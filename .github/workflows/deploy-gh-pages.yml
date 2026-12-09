@@ -33,15 +33,25 @@ jobs:
       - name: Exécuter les tests unitaires métier
         run: npx --yes tsx --test src/lib/domainRules.test.ts
 
+      - name: Configurer GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
       - name: Compiler l'application en mode production
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
-          VITE_BASE_PATH: ${{ vars.VITE_BASE_PATH || '/' }}
-        run: npm run build
-
-      - name: Configurer GitHub Pages
-        uses: actions/configure-pages@v5
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          CUSTOM_BASE_PATH: ${{ vars.VITE_BASE_PATH }}
+        run: |
+          BASE_PATH="${CUSTOM_BASE_PATH:-${PAGES_BASE_PATH:-/}}"
+          case "$BASE_PATH" in
+            */) ;;
+            *) BASE_PATH="${BASE_PATH}/" ;;
+          esac
+          echo "Compilation avec VITE_BASE_PATH=${BASE_PATH}"
+          VITE_BASE_PATH="$BASE_PATH" npm run build
+          touch dist/.nojekyll
 
       - name: Téléverser l'artefact statique
         uses: actions/upload-pages-artifact@v3

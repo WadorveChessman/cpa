@@ -1,5 +1,11 @@
 const CACHE_NAME = 'cpa-platform-v8';
-const OFFLINE_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+const BASE_URL = self.location.pathname.replace(/sw\.js$/, '');
+const OFFLINE_ASSETS = [
+  BASE_URL,
+  `${BASE_URL}index.html`,
+  `${BASE_URL}manifest.webmanifest`,
+  `${BASE_URL}icon.svg`,
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -31,6 +37,8 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       })
-      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('/index.html')))
+      .catch(() =>
+        caches.match(event.request).then((cached) => cached || caches.match(`${BASE_URL}index.html`))
+      )
   );
 });

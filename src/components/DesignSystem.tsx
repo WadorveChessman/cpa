@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { BookOpen, Download, WifiOff } from 'lucide-react';
-import { useOnlineStatus, usePWAInstall } from '../lib/pwa';
+import { resolveAppAssetUrl, useOnlineStatus, usePWAInstall } from '../lib/pwa';
 
 export const CpaLogoMark: React.FC<{ dark?: boolean }> = ({ dark = false }) => (
   <span className="inline-flex items-center gap-2.5 whitespace-nowrap shrink-0">
@@ -55,7 +55,7 @@ export const SafeCourseImage: React.FC<{
 
   return (
     <img
-      src={src}
+      src={resolveAppAssetUrl(src)}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}

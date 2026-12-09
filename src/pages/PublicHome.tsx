@@ -14,6 +14,7 @@ import {
 import { useCpa } from '../lib/cpaStore';
 import { formatMoney, getEffectiveCoursePrice } from '../lib/domainRules';
 import { HERO_IMAGE_URL } from '../lib/seedData';
+import { resolveAppAssetUrl } from '../lib/pwa';
 import { SafeCourseImage } from '../components/DesignSystem';
 
 interface PublicHomeProps {
@@ -120,7 +121,7 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
             <div className="lg:col-span-6">
               <div className="relative h-full min-h-[300px] lg:min-h-[420px] rounded-xl overflow-hidden border border-slate-200 bg-slate-100">
                 <img
-                  src={HERO_IMAGE_URL}
+                  src={resolveAppAssetUrl(HERO_IMAGE_URL)}
                   alt="Apprenants et formateur au Centre Professionnel Aliane"
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover"
