@@ -13,22 +13,23 @@
 -- 1. Si aucun compte Super Admin n'existe dans Authentication -> Users :
 --    créez-le dans Supabase Dashboard -> Authentication -> Users -> Add user
 --    (cochez "Auto Confirm User" avec votre e-mail et un mot de passe fort).
--- 2. Remplacez ci-dessous 'REMPLACER_PAR_VOTRE_EMAIL@EXEMPLE.COM' par l'e-mail
---    exact de ce compte, puis exécutez ce script dans SQL Editor.
+-- 2. Ce script est déjà préconfiguré avec worvenskypierre40@gmail.com
+--    (modifiez v_target_email ci-dessous uniquement si vous changez d'e-mail).
 -- 3. Vérifiez ensuite que active_super_admins = 1 avec 002_audit_v10_inventory.sql,
---    puis exécutez 007_cleanup_demo_data_preserve_super_admin.sql.
+--    puis exécutez 007_cleanup_demo_data_preserve_super_admin.sql (ou utilisez
+--    directement supabase/migrations/ALL_IN_ONE_CPA_V10_PRODUCTION.sql).
 -- ============================================================================
 
 DO $$
 DECLARE
   v_target_email TEXT := LOWER(TRIM('worvenskypierre40@gmail.com'));
-  v_first_name TEXT := 'Super';
-  v_last_name TEXT := 'Admin CPA';
+  v_first_name TEXT := 'Worvensky-Wadson';
+  v_last_name TEXT := 'Pierre';
   v_auth_user_id UUID;
 BEGIN
-  IF v_target_email = '' OR v_target_email = 'worvenskypierre40@gmail.com' THEN
+  IF v_target_email = '' OR v_target_email LIKE '%exemple.com%' THEN
     RAISE EXCEPTION
-      'ACTION REQUISE : remplacez REMPLACER_PAR_VOTRE_EMAIL@EXEMPLE.COM par l''e-mail réel de votre compte Super Admin créé dans Supabase Auth.';
+      'ACTION REQUISE : renseignez l''e-mail réel de votre compte Super Admin créé dans Supabase Auth.';
   END IF;
 
   -- Garantir la présence du rôle super_admin dans public.roles
