@@ -38,13 +38,16 @@ jobs:
 
       - name: Compiler l'application en mode production
         env:
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || vars.VITE_SUPABASE_ANON_KEY }}
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
           CUSTOM_BASE_PATH: ${{ vars.VITE_BASE_PATH }}
           REPO_NAME: ${{ github.event.repository.name }}
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
+            echo "::warning::VITE_SUPABASE_URL ou VITE_SUPABASE_ANON_KEY est vide dans GitHub Actions (Settings -> Secrets and variables -> Actions). La page /super-admin affichera 'Configuration Supabase requise'."
+          fi
           case "$CUSTOM_BASE_PATH" in
             http://*|https://*)
               echo "Ignoring invalid URL-shaped VITE_BASE_PATH ($CUSTOM_BASE_PATH)"

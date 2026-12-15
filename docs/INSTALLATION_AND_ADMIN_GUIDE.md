@@ -38,23 +38,15 @@ Commandes :
 
 ## 3. Configuration, Audit & Nettoyage Supabase (Base Centrale, Storage & RLS)
 
-1. **Migrations structurelles (SQL Editor Supabase, ordre exact)** :
-   - `supabase/migrations/001_initial_schema.sql`
-   - `supabase/migrations/002_rls_policies.sql`
-   - `supabase/migrations/003_seed_defaults.sql`
-   - `supabase/migrations/004_official_cpa_coordinates.sql`
-   - `supabase/migrations/005_centralize_sync_and_rls.sql`
-   - `supabase/migrations/006_lms_platform_9_upgrade.sql` *(modalités par formation, séances/cohortes, registre de présences, échéanciers, `learning_entitlements`, bibliothèque média `media_assets`, annonces `announcements`, `instructor_assignment_logs`, 7 buckets Storage, 4 RPC transactionnels et publication Realtime)*
-2. **Audit préalable en lecture seule (`10.0`)** :
-   - Exécutez `supabase/diagnostics/002_audit_v10_inventory.sql` dans le SQL Editor pour inspecter le nombre de comptes `super_admin` actifs, le volume des 46 tables (`is_demo` / total), les objets Storage et l’état RLS/Realtime.
-3. **Nettoyage transactionnel de production (préservation du Super Admin existant)** :
-   - Exécutez `supabase/migrations/007_cleanup_demo_data_preserve_super_admin.sql` dans le SQL Editor :
-     - Vérifie qu’il existe **exactement 1** compte `super_admin` actif (`RAISE EXCEPTION` sinon).
-     - Sauvegarde l’état précédent dans le schéma protégé `backup_cpa_v10.*` (révoqué pour `PUBLIC`, `anon`, `authenticated`).
-     - Supprime dans l’ordre des clés étrangères les données métier de test et comptes de test tout en préservant le `super_admin` actif, les 7 rôles RBAC, les méthodes de paiement, les modèles de notifications, le schéma SQL et les coordonnées officielles du CPA.
-4. **Vérification des 7 buckets Supabase Storage** :
-   - Publics : `course-covers`, `course-media`, `course-videos`
-   - Privés (URL signée) : `course-documents`, `student-documents`, `payment-proofs`, `user-avatars`
+1. **Exécution recommandée en un seul fichier (`ALL_IN_ONE_CPA_V10_PRODUCTION.sql`)** :
+   - Créez d’abord votre utilisateur Super Admin (`worvenskypierre40@gmail.com`) dans **Supabase Dashboard → Authentication → Users → Add user** (en cochant **Auto Confirm User**) s’il n’existe pas encore.
+   - Exécutez ensuite en **une seule fois** dans **SQL Editor** : `supabase/migrations/ALL_IN_ONE_CPA_V10_PRODUCTION.sql`.
+   - Ce fichier unifié crée/met à jour le schéma complet (46 tables), les droits `GRANT` et politiques RLS, les 7 buckets Storage, Realtime, lie `worvenskypierre40@gmail.com` en `super_admin` actif, sauvegarde l’existant dans `backup_cpa_v10.*` et purge les données de démonstration.
+2. **Audit préalable ou vérification (lecture seule)** :
+   - `supabase/diagnostics/002_audit_v10_inventory.sql` permet de contrôler les comptes `auth.users` / `public.profiles`, les 46 tables et les objets Storage.
+3. **Vérification des 7 buckets Supabase Storage** créés par le script :
+   - Publics : `course-thumbnails`, `instructor-avatars`, `lesson-images`
+   - Privés (URL signée) : `course-videos`, `course-documents`, `student-documents`, `certificates`
    - *Note Storage* : Supabase protège `storage.objects` contre les suppressions SQL directes (`protect_delete`). Supprimez d’éventuels fichiers de test directement depuis **Supabase Dashboard → Storage**.
 5. **Edge Functions (optionnel selon usage)** :
    ```bash

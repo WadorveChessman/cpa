@@ -83,7 +83,8 @@ export const SuperAdminGate: React.FC<{ onNavigate: (path: string) => void }> = 
               <p className="font-semibold text-amber-100">Configuration Supabase requise</p>
               <p className="leading-relaxed">
                 Les variables <code className="font-mono">VITE_SUPABASE_URL</code> et{' '}
-                <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> sont absentes de cet environnement. La création ou connexion locale est désactivée en production.
+                <code className="font-mono">VITE_SUPABASE_ANON_KEY</code> ne sont pas injectées dans ce build. Renseignez-les dans les{' '}
+                <strong>Secrets / Variables GitHub Actions</strong> (ou dans <code className="font-mono">.env</code> / les Secrets de votre environnement), puis recompilez l’application.
               </p>
             </div>
           </div>
