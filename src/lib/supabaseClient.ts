@@ -1,8 +1,14 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+const cleanEnvValue = (val?: string): string | undefined => {
+  if (!val) return undefined;
+  const trimmed = val.trim().replace(/^["']+|["']+$/g, '').trim();
+  return trimmed || undefined;
+};
+
 const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-const supabaseUrl = metaEnv?.VITE_SUPABASE_URL?.trim();
-const supabaseAnonKey = metaEnv?.VITE_SUPABASE_ANON_KEY?.trim();
+const supabaseUrl = cleanEnvValue(metaEnv?.VITE_SUPABASE_URL);
+const supabaseAnonKey = cleanEnvValue(metaEnv?.VITE_SUPABASE_ANON_KEY);
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl && supabaseAnonKey && /^https?:\/\//i.test(supabaseUrl)
