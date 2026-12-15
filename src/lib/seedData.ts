@@ -25,9 +25,18 @@ export function createInitialCpaState(): CpaDatabaseState {
   const now = '2026-12-09T09:00:00.000Z';
 
   return {
-    version: 8,
+    version: 9,
     users: [],
     priceHistory: [],
+    courseModalities: [],
+    courseSessions: [],
+    instructorSessions: [],
+    instructorAssignmentLogs: [],
+    installments: [],
+    learningEntitlements: [],
+    studentAttendance: [],
+    mediaAssets: [],
+    announcements: [],
     roles: [
       {
         slug: 'super_admin',

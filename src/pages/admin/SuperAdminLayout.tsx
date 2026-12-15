@@ -4,6 +4,7 @@ import {
   Award,
   Bell,
   BookOpen,
+  CalendarDays,
   ClipboardCheck,
   CreditCard,
   FileSpreadsheet,
@@ -35,6 +36,7 @@ import { SuperAdminSystem } from './SuperAdminSystem';
 type AdminSection =
   | 'overview'
   | 'courses'
+  | 'sessions'
   | 'categories'
   | 'students'
   | 'instructors'
@@ -58,6 +60,7 @@ const SIDEBAR_ITEMS: {
 }[] = [
   { id: 'overview', label: 'Vue générale', icon: LayoutDashboard },
   { id: 'courses', label: 'Formations', icon: BookOpen },
+  { id: 'sessions', label: 'Séances & Présences', icon: CalendarDays },
   { id: 'categories', label: 'Catégories', icon: FolderTree },
   { id: 'students', label: 'Étudiants', icon: Users },
   { id: 'instructors', label: 'Formateurs', icon: UserCheck },
@@ -118,6 +121,17 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
   const unreadNotifs = db.notifications.filter(
     (n) => (n.recipientRole === 'super_admin' || n.recipientRole === 'all') && !n.isRead
   ).length;
+  const inReviewCoursesCount = db.courses.filter((c) => c.status === 'in_review').length;
+  const pendingPaymentsCount = db.payments.filter((p) =>
+    ['En attente', 'En vérification'].includes(p.status)
+  ).length;
+
+  const getSidebarCount = (id: AdminSection): number => {
+    if (id === 'courses') return inReviewCoursesCount;
+    if (id === 'payments') return pendingPaymentsCount;
+    if (id === 'notifications') return unreadNotifs;
+    return 0;
+  };
 
   const searchResults = globalSearch.trim()
     ? [
@@ -154,7 +168,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
             type="button"
             onClick={() => setCollapsed((v) => !v)}
             aria-label={collapsed ? 'Déplier le menu' : 'Réduire le menu'}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="rounded-lg p-1.5 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
           >
             {collapsed ? <PanelLeftOpen className="w-4 h-4" /> : <PanelLeftClose className="w-4 h-4" />}
           </button>
@@ -164,20 +178,32 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
           {SIDEBAR_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
+            const count = getSidebarCount(item.id);
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setSection(item.id)}
                 title={item.label}
-                className={`w-full flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
                   active
                     ? 'bg-blue-700 text-white'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
               >
-                <Icon className="w-4 h-4 shrink-0" />
-                {!collapsed && <span className="truncate">{item.label}</span>}
+                <span className="flex items-center gap-3 min-w-0">
+                  <Icon className="w-4 h-4 shrink-0" />
+                  {!collapsed && <span className="truncate">{item.label}</span>}
+                </span>
+                {!collapsed && count > 0 && (
+                  <span
+                    className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                      active ? 'text-blue-100' : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {count}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -189,11 +215,12 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 p-3 space-y-1 overflow-y-auto">
             <div className="flex items-center justify-between pb-3 mb-2 border-b border-slate-200 dark:border-slate-800">
-              <span className="font-display text-sm font-bold">CPA Control Center</span>
-              <button type="button" onClick={() => setMobileMenu(false)} className="text-xs px-2 py-1">Fermer</button>
+              <span className="font-display text-sm font-bold text-slate-900 dark:text-white">CPA Control Center</span>
+              <button type="button" onClick={() => setMobileMenu(false)} className="text-xs px-2 py-1 text-slate-600 dark:text-slate-300">Fermer</button>
             </div>
             {SIDEBAR_ITEMS.map((item) => {
               const Icon = item.icon;
+              const count = getSidebarCount(item.id);
               return (
                 <button
                   key={item.id}
@@ -202,12 +229,17 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
                     setSection(item.id);
                     setMobileMenu(false);
                   }}
-                  className={`w-full flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-medium ${
+                  className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs font-medium whitespace-nowrap ${
                     section === item.id ? 'bg-blue-700 text-white' : 'text-slate-700 dark:text-slate-300'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
-                  <span>{item.label}</span>
+                  <span className="flex items-center gap-3">
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <span>{item.label}</span>
+                  </span>
+                  {count > 0 && (
+                    <span className="font-mono text-[11px] font-semibold tabular-nums">{count}</span>
+                  )}
                 </button>
               );
             })}
@@ -224,7 +256,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
               type="button"
               onClick={() => setMobileMenu(true)}
               aria-label="Menu administration"
-              className="lg:hidden rounded-lg border border-slate-200 dark:border-slate-700 p-2"
+              className="lg:hidden rounded-lg border border-slate-200 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-200"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -286,7 +318,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
               disabled={syncStatus === 'syncing'}
               aria-label="Actualiser les données depuis Supabase"
               title="Actualiser depuis Supabase"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
               <span className="hidden md:inline">Actualiser</span>
@@ -296,11 +328,11 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
               type="button"
               onClick={() => setSection('notifications')}
               aria-label="Notifications administrateur"
-              className="relative rounded-lg border border-slate-200 dark:border-slate-700 p-2 hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="relative rounded-lg border border-slate-200 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               <Bell className="w-4 h-4" />
               {unreadNotifs > 0 && (
-                <span className="absolute -top-1 -right-1 rounded-full bg-blue-700 px-1.5 text-[10px] font-bold text-white">
+                <span className="absolute -top-1 -right-1 rounded-full bg-blue-700 px-1.5 text-[10px] font-bold text-white tabular-nums">
                   {unreadNotifs}
                 </span>
               )}
@@ -310,7 +342,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
               type="button"
               onClick={() => setDarkMode((d) => !d)}
               aria-label={darkMode ? 'Passer en mode clair' : 'Passer en mode sombre'}
-              className="rounded-lg border border-slate-200 dark:border-slate-700 p-2 hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 p-2 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
             </button>
@@ -318,7 +350,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
             <button
               type="button"
               onClick={() => onNavigate('/')}
-              className="hidden sm:inline rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 font-medium hover:bg-slate-50 dark:hover:bg-slate-800"
+              className="hidden sm:inline rounded-lg border border-slate-200 dark:border-slate-700 px-3 py-1.5 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
             >
               Site public
             </button>
@@ -361,11 +393,23 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto">
           {section === 'overview' && <SuperAdminOverview />}
-          {['courses', 'categories', 'students', 'instructors', 'enrollments', 'payments', 'finances', 'exams', 'certificates'].includes(section) && (
+          {[
+            'courses',
+            'sessions',
+            'categories',
+            'students',
+            'instructors',
+            'enrollments',
+            'payments',
+            'finances',
+            'exams',
+            'certificates',
+          ].includes(section) && (
             <SuperAdminOperations
               section={
                 section as
                   | 'courses'
+                  | 'sessions'
                   | 'categories'
                   | 'students'
                   | 'instructors'

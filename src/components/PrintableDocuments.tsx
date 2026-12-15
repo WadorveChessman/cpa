@@ -126,7 +126,7 @@ export const PrintableReceiptModal: React.FC<{
             </div>
             <div className="text-right">
               <p className="font-semibold text-slate-900">{settings.certificateSignatory}</p>
-              <p className="text-slate-400 mt-1">Document généré par CPA Platform 8.0</p>
+              <p className="text-slate-400 mt-1">Document généré par CPA Platform 9.0</p>
             </div>
           </div>
         </div>

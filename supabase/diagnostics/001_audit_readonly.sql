@@ -1,5 +1,5 @@
 -- ============================================================================
--- CPA PLATFORM 8.0 — DIAGNOSTIC SUPABASE EN LECTURE SEULE (AUCUNE MODIFICATION)
+-- CPA PLATFORM 9.0 — DIAGNOSTIC SUPABASE EN LECTURE SEULE (AUCUNE MODIFICATION)
 -- À exécuter dans Supabase SQL Editor pour inspecter l'état exact du projet.
 -- ============================================================================
 
@@ -26,10 +26,14 @@ WHERE table_schema = 'public'
 GROUP BY table_name, grantee
 ORDER BY table_name, grantee;
 
--- 3. Comptages actuels des données centrales (lecture seule)
+-- 3. Comptages actuels des données centrales et LMS 9.0 (lecture seule)
 SELECT 'profiles' AS table_name, COUNT(*) AS row_count, MAX(updated_at) AS last_updated FROM public.profiles
 UNION ALL
 SELECT 'courses', COUNT(*), MAX(updated_at) FROM public.courses
+UNION ALL
+SELECT 'course_modalities', COUNT(*), MAX(updated_at) FROM public.course_modalities
+UNION ALL
+SELECT 'course_sessions', COUNT(*), MAX(updated_at) FROM public.course_sessions
 UNION ALL
 SELECT 'categories', COUNT(*), MAX(updated_at) FROM public.categories
 UNION ALL
@@ -38,6 +42,12 @@ UNION ALL
 SELECT 'students', COUNT(*), MAX(updated_at) FROM public.students
 UNION ALL
 SELECT 'enrollments', COUNT(*), MAX(updated_at) FROM public.enrollments
+UNION ALL
+SELECT 'learning_entitlements', COUNT(*), MAX(updated_at) FROM public.learning_entitlements
+UNION ALL
+SELECT 'student_attendance', COUNT(*), MAX(updated_at) FROM public.student_attendance
+UNION ALL
+SELECT 'media_assets', COUNT(*), MAX(updated_at) FROM public.media_assets
 UNION ALL
 SELECT 'payments', COUNT(*), MAX(updated_at) FROM public.payments
 UNION ALL
@@ -57,13 +67,18 @@ FROM public.profiles
 WHERE role_slug IN ('super_admin', 'admin')
 ORDER BY created_at;
 
--- 6. Tables publiées dans Supabase Realtime
+-- 6. Buckets Supabase Storage configurés
+SELECT id, name, public, file_size_limit, created_at
+FROM storage.buckets
+ORDER BY id;
+
+-- 7. Tables publiées dans Supabase Realtime
 SELECT schemaname, tablename
 FROM pg_publication_tables
 WHERE pubname = 'supabase_realtime' AND schemaname = 'public'
 ORDER BY tablename;
 
--- 7. Toutes les politiques RLS configurées
+-- 8. Toutes les politiques RLS configurées
 SELECT tablename, policyname, cmd, roles
 FROM pg_policies
 WHERE schemaname = 'public'

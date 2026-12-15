@@ -3,6 +3,7 @@ import {
   Award,
   Bell,
   BookOpen,
+  Calendar,
   CheckCircle2,
   CreditCard,
   FileText,
@@ -13,7 +14,14 @@ import {
   User,
 } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
-import { computeCourseProgress, formatMoney } from '../lib/domainRules';
+import {
+  ATTENDANCE_LABELS,
+  MODALITY_LABELS,
+  computeCourseProgress,
+  computeStudentAttendanceRate,
+  formatMoney,
+} from '../lib/domainRules';
+import { uploadAssetToBucket } from '../lib/storageService';
 import type { PaymentMethodCode } from '../types/cpa';
 import { getStatusTone, StatusText } from '../components/DesignSystem';
 import { PrintableCertificateModal, PrintableReceiptModal } from '../components/PrintableDocuments';
@@ -21,6 +29,7 @@ import { PrintableCertificateModal, PrintableReceiptModal } from '../components/
 type StudentTab =
   | 'overview'
   | 'courses'
+  | 'sessions'
   | 'exams'
   | 'certificates'
   | 'payments'
@@ -49,6 +58,8 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
   const [payAmount, setPayAmount] = useState(0);
   const [payMethod, setPayMethod] = useState<PaymentMethodCode>('moncash');
   const [payRef, setPayRef] = useState('');
+  const [payProofName, setPayProofName] = useState('');
+  const [uploadingProof, setUploadingProof] = useState(false);
   const [paySubmitting, setPaySubmitting] = useState(false);
   const [payFeedback, setPayFeedback] = useState<string | null>(null);
 
@@ -99,6 +110,50 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       ),
     [db.notifications, currentUser?.id]
   );
+
+  const studentCourseIds = useMemo(
+    () => new Set(studentEnrollments.map((e) => e.courseId)),
+    [studentEnrollments]
+  );
+  const studentSessionIds = useMemo(
+    () => new Set(studentEnrollments.map((e) => e.sessionId).filter((id): id is string => Boolean(id))),
+    [studentEnrollments]
+  );
+
+  const studentAnnouncements = useMemo(
+    () =>
+      db.announcements.filter(
+        (a) =>
+          a.isPublished &&
+          (a.targetAudience === 'all' ||
+            a.targetAudience === 'students' ||
+            (a.targetAudience === 'course' && a.courseId && studentCourseIds.has(a.courseId)) ||
+            (a.targetAudience === 'session' && a.sessionId && studentSessionIds.has(a.sessionId)))
+      ),
+    [db.announcements, studentCourseIds, studentSessionIds]
+  );
+
+  const studentSessions = useMemo(
+    () =>
+      db.courseSessions.filter(
+        (s) => studentSessionIds.has(s.id) || (studentCourseIds.has(s.courseId) && s.modalityCode !== 'online_video' && s.modalityCode !== 'online_text')
+      ),
+    [db.courseSessions, studentSessionIds, studentCourseIds]
+  );
+
+  const studentAttendanceLogs = useMemo(
+    () => (currentStudent ? db.studentAttendance.filter((a) => a.studentId === currentStudent.id) : []),
+    [currentStudent, db.studentAttendance]
+  );
+  const attendanceStats = useMemo(
+    () => computeStudentAttendanceRate(studentAttendanceLogs),
+    [studentAttendanceLogs]
+  );
+
+  const studentInstallments = useMemo(() => {
+    const enrIds = new Set(studentEnrollments.map((e) => e.id));
+    return db.installments.filter((inst) => enrIds.has(inst.enrollmentId));
+  }, [db.installments, studentEnrollments]);
 
   const overallProgress = useMemo(() => {
     if (!currentStudent || studentEnrollments.length === 0) return 0;
@@ -159,11 +214,13 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       paymentMethodCode: payMethod,
       transactionRef: payRef,
       paymentKind: targetEnr.totalPaid > 0 ? 'installment' : 'tuition',
+      proofName: payProofName || undefined,
     });
     setPaySubmitting(false);
     if (res.ok) {
       setPayFeedback('Déclaration de paiement enregistrée (En attente de validation administrative).');
       setPayRef('');
+      setPayProofName('');
       setPayAmount(0);
     } else {
       setPayFeedback(res.error ?? 'Erreur lors de l’envoi du paiement.');
@@ -194,6 +251,7 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
   const tabs: { id: StudentTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
     { id: 'overview', label: 'Tableau de bord', icon: LayoutDashboard },
     { id: 'courses', label: 'Mes formations', icon: BookOpen },
+    { id: 'sessions', label: 'Séances & Présences', icon: Calendar },
     { id: 'exams', label: 'Examens & Notes', icon: FileText },
     { id: 'certificates', label: 'Certificats', icon: Award },
     { id: 'payments', label: 'Paiements & Reçus', icon: CreditCard },
@@ -369,6 +427,9 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
             });
             const netDue = Math.max(0, enr.totalDue - enr.discountAmount - enr.scholarshipAmount);
             const balance = Math.max(0, netDue - enr.totalPaid);
+            const sess = enr.sessionId ? db.courseSessions.find((s) => s.id === enr.sessionId) : undefined;
+            const ent = db.learningEntitlements.find((e) => e.enrollmentId === enr.id);
+            const hasAccess = Boolean(ent?.isActive) || enr.accessGranted;
 
             return (
               <div key={enr.id} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
@@ -376,8 +437,13 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
                   <div>
                     <h2 className="font-display text-lg font-bold text-slate-900">{course.title}</h2>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {course.durationLabel} · {course.modality}
+                      {course.durationLabel} · {enr.chosenModality ? MODALITY_LABELS[enr.chosenModality] : course.modality}
                     </p>
+                    {sess && (
+                      <p className="text-xs text-blue-700 mt-0.5">
+                        Cohorte : {sess.title} · {sess.scheduleText}
+                      </p>
+                    )}
                   </div>
                   <StatusText status={enr.status} tone={getStatusTone(enr.status)} />
                 </div>
@@ -425,7 +491,7 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
                       {formatMoney(balance, enr.currencySnapshot ?? course.currency)}
                     </strong>
                   </span>
-                  {enr.accessGranted ? (
+                  {hasAccess ? (
                     <button
                       type="button"
                       onClick={() => onNavigate(`/lms/${course.slug}`)}
@@ -450,6 +516,104 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
               </div>
             );
           })}
+        </div>
+      )}
+
+      {activeTab === 'sessions' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Taux d’assiduité</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {attendanceStats.attendanceRate}%
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Présences</p>
+              <p className="font-mono text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
+                {attendanceStats.presentCount}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Retards / Excusés</p>
+              <p className="font-mono text-2xl font-bold text-amber-700 mt-1 tabular-nums">
+                {attendanceStats.lateCount + attendanceStats.excusedCount}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Absences</p>
+              <p className="font-mono text-2xl font-bold text-rose-700 mt-1 tabular-nums">
+                {attendanceStats.absentCount}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">Mes séances planifiées</h2>
+            {studentSessions.length === 0 ? (
+              <p className="text-sm text-slate-500">Aucune séance présentielle ou hybride planifiée pour vos formations.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {studentSessions.map((sess) => {
+                  const crs = db.courses.find((c) => c.id === sess.courseId);
+                  const inst = db.instructors.find((i) => i.id === (sess.instructorId || crs?.instructorId));
+                  return (
+                    <div key={sess.id} className="rounded-lg border border-slate-200 p-4 space-y-1.5 text-xs">
+                      <div className="flex justify-between">
+                        <span className="font-mono text-blue-700">{sess.code}</span>
+                        <StatusText status={sess.status} tone={getStatusTone(sess.status)} />
+                      </div>
+                      <p className="font-display text-sm font-bold text-slate-900">{sess.title}</p>
+                      <p className="text-slate-600">{crs?.title}</p>
+                      <p className="text-slate-500">Horaires : {sess.scheduleText}</p>
+                      <p className="text-slate-500">
+                        Lieu : {sess.campusLocation} {sess.roomName ? `· Salle ${sess.roomName}` : ''}
+                      </p>
+                      <p className="text-slate-500">Formateur : {inst?.fullName || 'Équipe CPA'}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">Historique de présence</h2>
+            {studentAttendanceLogs.length === 0 ? (
+              <p className="text-sm text-slate-500">Aucun pointage de présence enregistré pour le moment.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-slate-500">
+                      <th className="py-2 pr-4">Date</th>
+                      <th className="py-2 pr-4">Formation</th>
+                      <th className="py-2 pr-4">Statut</th>
+                      <th className="py-2">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {studentAttendanceLogs.map((att) => {
+                      const crs = db.courses.find((c) => c.id === att.courseId);
+                      return (
+                        <tr key={att.id}>
+                          <td className="py-2.5 pr-4 font-mono">{att.attendanceDate}</td>
+                          <td className="py-2.5 pr-4 font-medium">{crs?.title || 'Formation'}</td>
+                          <td className="py-2.5 pr-4">
+                            <StatusText
+                              status={ATTENDANCE_LABELS[att.status] || att.status}
+                              tone={getStatusTone(att.status)}
+                            />
+                          </td>
+                          <td className="py-2.5 text-slate-500">{att.notes || '—'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -528,124 +692,168 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       )}
 
       {activeTab === 'payments' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-            <h2 className="font-display text-lg font-bold text-slate-900">Historique des paiements</h2>
-            {studentPayments.length === 0 ? (
-              <p className="text-sm text-slate-500">Aucun paiement enregistré.</p>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm text-left">
-                  <thead>
-                    <tr className="border-b border-slate-200 text-xs text-slate-500">
-                      <th className="py-2 pr-3">Référence</th>
-                      <th className="py-2 pr-3">Mode</th>
-                      <th className="py-2 pr-3">Statut</th>
-                      <th className="py-2 pr-3 text-right">Montant</th>
-                      <th className="py-2 text-right">Reçu</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {studentPayments.map((pay) => (
-                      <tr key={pay.id}>
-                        <td className="py-3 pr-3 font-mono text-xs">{pay.reference}</td>
-                        <td className="py-3 pr-3 uppercase font-mono text-xs">{pay.paymentMethodCode}</td>
-                        <td className="py-3 pr-3">
-                          <StatusText status={pay.status} tone={getStatusTone(pay.status)} />
-                        </td>
-                        <td className="py-3 pr-3 text-right font-mono tabular-nums">
-                          {formatMoney(pay.amount, pay.currency)}
-                        </td>
-                        <td className="py-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setReceiptPaymentId(pay.id)}
-                            className="text-xs font-semibold text-blue-700 hover:underline"
-                          >
-                            Reçu PDF
-                          </button>
-                        </td>
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900">Historique des paiements</h2>
+              {studentPayments.length === 0 ? (
+                <p className="text-sm text-slate-500">Aucun paiement enregistré.</p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-xs text-slate-500">
+                        <th className="py-2 pr-3">Référence</th>
+                        <th className="py-2 pr-3">Mode</th>
+                        <th className="py-2 pr-3">Statut</th>
+                        <th className="py-2 pr-3 text-right">Montant</th>
+                        <th className="py-2 text-right">Reçu</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {studentPayments.map((pay) => (
+                        <tr key={pay.id}>
+                          <td className="py-3 pr-3 font-mono text-xs">{pay.reference}</td>
+                          <td className="py-3 pr-3 uppercase font-mono text-xs">{pay.paymentMethodCode}</td>
+                          <td className="py-3 pr-3">
+                            <StatusText status={pay.status} tone={getStatusTone(pay.status)} />
+                          </td>
+                          <td className="py-3 pr-3 text-right font-mono tabular-nums">
+                            {formatMoney(pay.amount, pay.currency)}
+                          </td>
+                          <td className="py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setReceiptPaymentId(pay.id)}
+                              className="text-xs font-semibold text-blue-700 hover:underline"
+                            >
+                              Reçu PDF
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
 
-          <form onSubmit={handlePaymentSubmit} className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-            <h2 className="font-display text-lg font-bold text-slate-900">Déclarer un paiement</h2>
-            {payFeedback && (
-              <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
-                {payFeedback}
+              {studentInstallments.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 space-y-2">
+                  <h3 className="text-sm font-bold text-slate-900">Échéancier des tranches</h3>
+                  <div className="divide-y divide-slate-100 rounded-lg border border-slate-200 text-xs">
+                    {studentInstallments.map((inst) => (
+                      <div key={inst.id} className="flex items-center justify-between px-3 py-2">
+                        <span>
+                          Tranche #{inst.installmentNumber} · Échéance {inst.dueDate}
+                        </span>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono tabular-nums">
+                            {formatMoney(inst.amountDue, db.siteSettings.defaultCurrency)}
+                          </span>
+                          <StatusText status={inst.status} tone={getStatusTone(inst.status)} />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handlePaymentSubmit} className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900">Déclarer un paiement</h2>
+              {payFeedback && (
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-blue-900">
+                  {payFeedback}
+                </div>
+              )}
+              <div>
+                <label htmlFor="sp-enr" className="block text-xs font-medium text-slate-700 mb-1">Formation</label>
+                <select
+                  id="sp-enr"
+                  value={payEnrollmentId || studentEnrollments[0]?.id || ''}
+                  onChange={(e) => setPayEnrollmentId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  {studentEnrollments.map((enr) => {
+                    const crs = db.courses.find((c) => c.id === enr.courseId);
+                    return (
+                      <option key={enr.id} value={enr.id}>
+                        {crs?.title ?? enr.courseId}
+                      </option>
+                    );
+                  })}
+                </select>
               </div>
-            )}
-            <div>
-              <label htmlFor="sp-enr" className="block text-xs font-medium text-slate-700 mb-1">Formation</label>
-              <select
-                id="sp-enr"
-                value={payEnrollmentId || studentEnrollments[0]?.id || ''}
-                onChange={(e) => setPayEnrollmentId(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+              <div>
+                <label htmlFor="sp-method" className="block text-xs font-medium text-slate-700 mb-1">Moyen de paiement</label>
+                <select
+                  id="sp-method"
+                  value={payMethod}
+                  onChange={(e) => setPayMethod(e.target.value as PaymentMethodCode)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                >
+                  {db.paymentMethods
+                    .filter((m) => m.isEnabled)
+                    .map((m) => (
+                      <option key={m.code} value={m.code}>
+                        {m.name} — {m.accountNumber}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="sp-amount" className="block text-xs font-medium text-slate-700 mb-1">Montant versé</label>
+                <input
+                  id="sp-amount"
+                  type="number"
+                  required
+                  min={1}
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(Number(e.target.value))}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label htmlFor="sp-ref" className="block text-xs font-medium text-slate-700 mb-1">Référence de transaction / Bordereau</label>
+                <input
+                  id="sp-ref"
+                  required
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                  placeholder="Ex : MC-948201"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
+                />
+              </div>
+              <div>
+                <label htmlFor="sp-proof" className="block text-xs font-medium text-slate-700 mb-1">Preuve / Reçu (facultatif)</label>
+                <input
+                  id="sp-proof"
+                  type="file"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploadingProof(true);
+                    const up = await uploadAssetToBucket({
+                      bucket: 'student-documents',
+                      file,
+                      folder: currentStudent.id,
+                    });
+                    setUploadingProof(false);
+                    setPayProofName(up.ok && up.storagePath ? up.storagePath : file.name);
+                  }}
+                  className="w-full text-xs text-slate-600"
+                />
+                {uploadingProof && <p className="text-[11px] text-blue-700 mt-1">Envoi du justificatif...</p>}
+              </div>
+              <button
+                type="submit"
+                disabled={paySubmitting || uploadingProof}
+                className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
               >
-                {studentEnrollments.map((enr) => {
-                  const crs = db.courses.find((c) => c.id === enr.courseId);
-                  return (
-                    <option key={enr.id} value={enr.id}>
-                      {crs?.title ?? enr.courseId}
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="sp-method" className="block text-xs font-medium text-slate-700 mb-1">Moyen de paiement</label>
-              <select
-                id="sp-method"
-                value={payMethod}
-                onChange={(e) => setPayMethod(e.target.value as PaymentMethodCode)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-              >
-                {db.paymentMethods
-                  .filter((m) => m.isEnabled)
-                  .map((m) => (
-                    <option key={m.code} value={m.code}>
-                      {m.name} — {m.accountNumber}
-                    </option>
-                  ))}
-              </select>
-            </div>
-            <div>
-              <label htmlFor="sp-amount" className="block text-xs font-medium text-slate-700 mb-1">Montant versé</label>
-              <input
-                id="sp-amount"
-                type="number"
-                required
-                min={1}
-                value={payAmount}
-                onChange={(e) => setPayAmount(Number(e.target.value))}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <div>
-              <label htmlFor="sp-ref" className="block text-xs font-medium text-slate-700 mb-1">Référence de transaction / Bordereau</label>
-              <input
-                id="sp-ref"
-                required
-                value={payRef}
-                onChange={(e) => setPayRef(e.target.value)}
-                placeholder="Ex : MC-948201"
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm font-mono"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={paySubmitting}
-              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
-            >
-              {paySubmitting ? 'Enregistrement...' : 'Soumettre pour validation'}
-            </button>
-          </form>
+                {paySubmitting ? 'Enregistrement...' : 'Soumettre pour validation'}
+              </button>
+            </form>
+          </div>
         </div>
       )}
 
@@ -681,34 +889,48 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       )}
 
       {activeTab === 'notifications' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
-          <h2 className="font-display text-lg font-bold text-slate-900">Centre de notifications</h2>
-          {notifError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
-              {notifError}
+        <div className="space-y-6">
+          {studentAnnouncements.length > 0 && (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+              <h2 className="font-display text-lg font-bold text-slate-900">Annonces officielles</h2>
+              {studentAnnouncements.map((ann) => (
+                <div key={ann.id} className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs">
+                  <p className="font-bold text-slate-900">{ann.title}</p>
+                  <p className="text-slate-600 mt-1 whitespace-pre-line">{ann.content}</p>
+                </div>
+              ))}
             </div>
           )}
-          {studentNotifs.map((n) => (
-            <div key={n.id} className="rounded-lg border border-slate-200 p-4 flex items-start justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-slate-900">{n.title}</p>
-                <p className="text-xs text-slate-600 mt-1">{n.body}</p>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+            <h2 className="font-display text-lg font-bold text-slate-900">Centre de notifications</h2>
+            {notifError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                {notifError}
               </div>
-              {!n.isRead && (
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setNotifError(null);
-                    const res = await markNotificationRead(n.id);
-                    if (!res.ok) setNotifError(res.error ?? 'Impossible de marquer comme lu.');
-                  }}
-                  className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
-                >
-                  Marquer lu
-                </button>
-              )}
-            </div>
-          ))}
+            )}
+            {studentNotifs.map((n) => (
+              <div key={n.id} className="rounded-lg border border-slate-200 p-4 flex items-start justify-between gap-4">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">{n.title}</p>
+                  <p className="text-xs text-slate-600 mt-1">{n.body}</p>
+                </div>
+                {!n.isRead && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setNotifError(null);
+                      const res = await markNotificationRead(n.id);
+                      if (!res.ok) setNotifError(res.error ?? 'Impossible de marquer comme lu.');
+                    }}
+                    className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
+                  >
+                    Marquer lu
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

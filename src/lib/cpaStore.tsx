@@ -9,20 +9,27 @@ import React, {
 } from 'react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
+  AnnouncementItem,
+  AttendanceStatus,
   AuditLog,
   Category,
   Certificate,
   Course,
+  CourseModalityCode,
+  CourseModalityConfig,
   CourseModule,
+  CourseSession,
   CourseStatus,
   CpaDatabaseState,
   DiscountCode,
   Enrollment,
   Exam,
   FaqItem,
+  InstallmentRecord,
   Instructor,
   LegacyLocalSummary,
   Lesson,
+  MediaAsset,
   MutationResult,
   NewsItem,
   NotificationTemplate,
@@ -48,13 +55,23 @@ import {
   computeCourseProgress,
   computeFinancialSummary,
   createEnrollmentPriceSnapshot,
+  evaluateVideoWatchProgress,
   generateNextStudentCode,
   gradeExamSubmission,
   isActionAllowedOffline,
+  isModalitySelectableForCourse,
   resolveSyncConflict,
   roleHasPermission,
   validateCourseForPublishing,
+  validateCourseWorkflowTransition,
 } from './domainRules';
+import { sanitizeRichHtml } from './htmlSanitizer';
+import {
+  inferAssetTypeFromFile,
+  removeAssetFromBucket,
+  uploadAssetToBucket,
+  type StorageBucketName,
+} from './storageService';
 import { ALL_PERMISSIONS, createInitialCpaState } from './seedData';
 import {
   getSupabaseClient,
@@ -67,19 +84,27 @@ import {
 import {
   createEmptyCpaState,
   DEFAULT_ROLES_CONFIG,
+  mapAnnouncementRow,
   mapAuditLogRow,
   mapCategoryRow,
   mapCertificateRow,
+  mapCourseModalityRow,
   mapCourseRow,
+  mapCourseSessionRow,
   mapCourseToRow,
   mapDiscountRow,
   mapEnrollmentRow,
   mapExamAttemptRow,
   mapExamRow,
   mapFaqRow,
+  mapInstallmentRow,
+  mapInstructorAssignmentLogRow,
   mapInstructorRow,
+  mapInstructorSessionRow,
+  mapLearningEntitlementRow,
   mapLessonProgressRow,
   mapLessonRow,
+  mapMediaAssetRow,
   mapModuleRow,
   mapNewsletterRow,
   mapNewsRow,
@@ -93,6 +118,7 @@ import {
   mapScholarshipRow,
   mapSecurityEventRow,
   mapSiteSettingsRow,
+  mapStudentAttendanceRow,
   mapStudentRow,
   mapSupportMessageRow,
   mapTestimonialRow,
@@ -182,11 +208,15 @@ interface CpaContextValue {
     paymentAmount?: number;
     transactionRef?: string;
     supportingDocName?: string;
+    chosenModality?: CourseModalityCode;
+    sessionId?: string;
   }) => Promise<{ ok: boolean; error?: string; studentCode?: string }>;
   enrollExistingStudent: (input: {
     courseId: string;
     paymentPlan: 'full' | 'installments';
     discountCode?: string;
+    chosenModality?: CourseModalityCode;
+    sessionId?: string;
   }) => Promise<{ ok: boolean; error?: string; enrollmentId?: string }>;
   submitPayment: (input: {
     studentId: string;
@@ -208,6 +238,12 @@ interface CpaContextValue {
   markNotificationRead: (notifId: string) => Promise<MutationResult>;
   // LMS & Exams
   markLessonComplete: (courseId: string, lessonId: string, completed: boolean) => Promise<MutationResult>;
+  updateVideoProgress: (
+    courseId: string,
+    lessonId: string,
+    watchedSeconds: number,
+    durationSeconds: number
+  ) => Promise<MutationResult>;
   saveLessonNotes: (courseId: string, lessonId: string, notes: string) => Promise<MutationResult>;
   submitExamAttempt: (
     examId: string,
@@ -231,10 +267,47 @@ interface CpaContextValue {
   // Super Admin & Instructor CRUD
   saveCourse: (course: Partial<Course> & { id?: string }) => Promise<MutationResult<Course>>;
   updateCourseStatus: (courseId: string, status: CourseStatus) => Promise<MutationResult>;
+  submitCourseForReview: (courseId: string, notes?: string) => Promise<MutationResult>;
+  reviewCourseSubmission: (
+    courseId: string,
+    decision: CourseStatus,
+    feedback?: string
+  ) => Promise<MutationResult>;
+  saveCourseModalities: (
+    courseId: string,
+    items: Array<Omit<CourseModalityConfig, 'id' | 'courseId'>>
+  ) => Promise<MutationResult>;
+  saveCourseSession: (
+    session: Partial<CourseSession> & { courseId: string }
+  ) => Promise<MutationResult<CourseSession>>;
+  deleteCourseSession: (sessionId: string) => Promise<MutationResult>;
+  assignInstructorToSession: (
+    instructorId: string,
+    sessionId: string,
+    roleLabel?: string
+  ) => Promise<MutationResult>;
+  unassignInstructorFromSession: (instructorId: string, sessionId: string) => Promise<MutationResult>;
   archiveCourse: (courseId: string) => Promise<MutationResult>;
   saveModule: (mod: Partial<CourseModule> & { courseId: string }) => Promise<MutationResult<CourseModule>>;
+  reorderModules: (courseId: string, orderedModuleIds: string[]) => Promise<MutationResult>;
+  deleteModule: (moduleId: string) => Promise<MutationResult>;
   saveLesson: (les: Partial<Lesson> & { moduleId: string; courseId: string }) => Promise<MutationResult<Lesson>>;
+  reorderLessons: (moduleId: string, orderedLessonIds: string[]) => Promise<MutationResult>;
+  deleteLesson: (lessonId: string) => Promise<MutationResult>;
+  uploadMediaAsset: (input: {
+    file: File;
+    bucket: StorageBucketName;
+    courseId?: string;
+    title?: string;
+  }) => Promise<MutationResult<MediaAsset>>;
+  deleteMediaAsset: (assetId: string) => Promise<MutationResult>;
+  recordSessionAttendance: (
+    sessionId: string,
+    attendanceDate: string,
+    records: Array<{ studentId: string; status: AttendanceStatus; notes?: string }>
+  ) => Promise<MutationResult>;
   saveExam: (exam: Exam) => Promise<MutationResult<Exam>>;
+  deleteExam: (examId: string) => Promise<MutationResult>;
   saveCategory: (cat: Partial<Category> & { name: string }) => Promise<MutationResult<Category>>;
   deleteCategory: (categoryId: string) => Promise<MutationResult>;
   addStudentManual: (input: {
@@ -264,9 +337,14 @@ interface CpaContextValue {
     password: string;
   }) => Promise<{ ok: boolean; error?: string }>;
   assignInstructorToCourse: (courseId: string, instructorId: string) => Promise<MutationResult>;
+  setPaymentUnderReview: (paymentId: string) => Promise<MutationResult>;
   validatePayment: (paymentId: string) => Promise<MutationResult>;
   refusePayment: (paymentId: string, reason: string) => Promise<MutationResult>;
   refundPayment: (paymentId: string) => Promise<MutationResult>;
+  saveInstallmentsForEnrollment: (
+    enrollmentId: string,
+    items: Array<{ installmentNumber: number; amountDue: number; dueDate: string; status?: InstallmentRecord['status'] }>
+  ) => Promise<MutationResult>;
   savePaymentMethod: (method: PaymentMethodConfig) => Promise<MutationResult>;
   saveDiscountCode: (
     discount: Omit<DiscountCode, 'id' | 'usesCount'> & { id?: string }
@@ -295,6 +373,14 @@ interface CpaContextValue {
     title: string;
     body: string;
     targetRole: UserRole | 'all';
+  }) => Promise<MutationResult>;
+  publishTargetedAnnouncement: (input: {
+    title: string;
+    content: string;
+    targetAudience: AnnouncementItem['targetAudience'];
+    courseId?: string;
+    sessionId?: string;
+    expiresAt?: string;
   }) => Promise<MutationResult>;
   saveNotificationTemplate: (tpl: NotificationTemplate) => Promise<MutationResult>;
   replySupportMessage: (msgId: string, replyText: string) => Promise<MutationResult>;
@@ -694,6 +780,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         categoriesRes,
         instructorsRes,
         coursesRes,
+        courseModalitiesRes,
+        courseSessionsRes,
         modulesRes,
         lessonsRes,
         lessonResourcesRes,
@@ -706,11 +794,14 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         examsRes,
         questionsRes,
         certificatesRes,
+        announcementsRes,
       ] = await Promise.all([
         client.from('site_settings').select('*').eq('id', 1).maybeSingle(),
         client.from('categories').select('*').order('display_order', { ascending: true }),
         client.from('instructors').select('*').order('full_name', { ascending: true }),
         client.from('courses').select('*').order('created_at', { ascending: false }),
+        client.from('course_modalities').select('*'),
+        client.from('course_sessions').select('*').order('start_date', { ascending: true }),
         client.from('course_modules').select('*').order('sort_order', { ascending: true }),
         client.from('lessons').select('*').order('sort_order', { ascending: true }),
         client.from('lesson_resources').select('*'),
@@ -723,6 +814,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         client.from('exams').select('*').order('created_at', { ascending: false }),
         client.from('questions').select('*').order('sort_order', { ascending: true }),
         client.from('certificates').select('*').order('issued_at', { ascending: false }),
+        client.from('announcements').select('*').order('created_at', { ascending: false }),
       ]);
 
       const coreResults = [
@@ -746,6 +838,11 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             client.from('exam_results').select('*'),
             client.from('notifications').select('*').order('created_at', { ascending: false }),
             client.from('support_messages').select('*').order('created_at', { ascending: false }),
+            client.from('instructor_sessions').select('*'),
+            client.from('learning_entitlements').select('*'),
+            client.from('student_attendance').select('*').order('attendance_date', { ascending: false }),
+            client.from('media_assets').select('*').order('created_at', { ascending: false }),
+            client.from('installments').select('*').order('installment_number', { ascending: true }),
           ])
         : null;
 
@@ -760,27 +857,36 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             client.from('newsletter_subscribers').select('*').order('subscribed_at', { ascending: false }),
             client.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(200),
             client.from('auth_security_events').select('*').order('created_at', { ascending: false }).limit(200),
+            client.from('instructor_assignment_logs').select('*').order('created_at', { ascending: false }).limit(200),
           ])
         : null;
 
-      const scopedError = scopedResults?.find((r) => r.error)?.error;
-      const adminError = adminResults?.find((r) => r.error)?.error;
-      const detectedError = firstCoreError?.res.error || scopedError || adminError;
+      const ignoreAdditiveMissing = (err: { code?: string } | null | undefined) =>
+        err && err.code === 'PGRST205' ? null : err;
+      const scopedError = scopedResults
+        ?.slice(0, 10)
+        .map((r) => r.error)
+        .find(Boolean);
+      const adminError = adminResults
+        ?.slice(0, 9)
+        .map((r) => r.error)
+        .find(Boolean);
+      const detectedError = firstCoreError?.res.error || scopedError || adminError || ignoreAdditiveMissing(courseModalitiesRes.error);
 
       const resourcesByLesson = new Map<string, Lesson['resources']>();
       for (const row of lessonResourcesRes.data ?? []) {
-        const lid = String((row as Record<string, unknown>).lesson_id);
+        const r = row as Record<string, unknown>;
+        const lid = String(r.lesson_id);
         const list = resourcesByLesson.get(lid) ?? [];
         list.push({
-          id: String((row as Record<string, unknown>).id),
-          title: String((row as Record<string, unknown>).title ?? ''),
-          fileType: String((row as Record<string, unknown>).file_type ?? 'link') as Lesson['resources'][number]['fileType'],
-          fileUrl: String((row as Record<string, unknown>).file_url ?? ''),
-          fileSizeKb:
-            typeof (row as Record<string, unknown>).file_size_kb === 'number'
-              ? ((row as Record<string, unknown>).file_size_kb as number)
-              : undefined,
-          isDownloadable: Boolean((row as Record<string, unknown>).is_downloadable ?? true),
+          id: String(r.id),
+          title: String(r.title ?? ''),
+          fileType: String(r.file_type ?? 'link') as Lesson['resources'][number]['fileType'],
+          fileUrl: String(r.file_url ?? ''),
+          storagePath: typeof r.storage_path === 'string' ? r.storage_path : undefined,
+          mimeType: typeof r.mime_type === 'string' ? r.mime_type : undefined,
+          fileSizeKb: typeof r.file_size_kb === 'number' ? r.file_size_kb : undefined,
+          isDownloadable: Boolean(r.is_downloadable ?? true),
         });
         resourcesByLesson.set(lid, list);
       }
@@ -797,6 +903,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           prompt: String(r.prompt ?? ''),
           options: Array.isArray(r.options) ? r.options.map(String) : [],
           correctAnswers: Array.isArray(r.correct_answers) ? r.correct_answers.map(String) : [],
+          explanation: typeof r.explanation === 'string' ? r.explanation : undefined,
           points: Number(r.points ?? 1),
           sortOrder: Number(r.sort_order ?? 1),
         });
@@ -814,6 +921,11 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         examResultsRes,
         notificationsRes,
         supportRes,
+        instructorSessionsRes,
+        entitlementsRes,
+        attendanceRes,
+        mediaAssetsRes,
+        installmentsRes,
       ] = scopedResults ?? [];
 
       const [
@@ -826,6 +938,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         newsletterRes,
         auditLogsRes,
         securityEventsRes,
+        assignmentLogsRes,
       ] = adminResults ?? [];
 
       let mappedRoles: RoleConfig[] | undefined;
@@ -864,7 +977,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setDb((prev) => ({
         ...prev,
-        version: 8,
+        version: 9,
         users: profilesRes?.data
           ? (profilesRes.data as Record<string, unknown>[]).map(mapProfileRowToUser)
           : isAuthenticated
@@ -880,6 +993,22 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         courses: !coursesRes.error && coursesRes.data
           ? (coursesRes.data as Record<string, unknown>[]).map(mapCourseRow)
           : prev.courses,
+        courseModalities: !courseModalitiesRes.error && courseModalitiesRes.data
+          ? (courseModalitiesRes.data as Record<string, unknown>[]).map(mapCourseModalityRow)
+          : prev.courseModalities,
+        courseSessions: !courseSessionsRes.error && courseSessionsRes.data
+          ? (courseSessionsRes.data as Record<string, unknown>[]).map(mapCourseSessionRow)
+          : prev.courseSessions,
+        instructorSessions: isAuthenticated && !instructorSessionsRes?.error && instructorSessionsRes?.data
+          ? (instructorSessionsRes.data as Record<string, unknown>[]).map(mapInstructorSessionRow)
+          : isAuthenticated
+            ? prev.instructorSessions
+            : [],
+        instructorAssignmentLogs: isAdminOrSuper && !assignmentLogsRes?.error && assignmentLogsRes?.data
+          ? (assignmentLogsRes.data as Record<string, unknown>[]).map(mapInstructorAssignmentLogRow)
+          : isAdminOrSuper
+            ? prev.instructorAssignmentLogs
+            : [],
         priceHistory: priceHistoryRes?.data
           ? (priceHistoryRes.data as Record<string, unknown>[]).map(mapPriceHistoryRow)
           : isAdminOrSuper
@@ -920,6 +1049,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         certificates: !certificatesRes.error && certificatesRes.data
           ? (certificatesRes.data as Record<string, unknown>[]).map(mapCertificateRow)
           : prev.certificates,
+        announcements: !announcementsRes.error && announcementsRes.data
+          ? (announcementsRes.data as Record<string, unknown>[]).map(mapAnnouncementRow)
+          : prev.announcements,
         students: isAuthenticated
           ? studentsRes?.data
             ? (studentsRes.data as Record<string, unknown>[]).map(mapStudentRow)
@@ -930,6 +1062,26 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? (enrollmentsRes.data as Record<string, unknown>[]).map(mapEnrollmentRow)
             : prev.enrollments
           : [],
+        installments: isAuthenticated && !installmentsRes?.error && installmentsRes?.data
+          ? (installmentsRes.data as Record<string, unknown>[]).map(mapInstallmentRow)
+          : isAuthenticated
+            ? prev.installments
+            : [],
+        learningEntitlements: isAuthenticated && !entitlementsRes?.error && entitlementsRes?.data
+          ? (entitlementsRes.data as Record<string, unknown>[]).map(mapLearningEntitlementRow)
+          : isAuthenticated
+            ? prev.learningEntitlements
+            : [],
+        studentAttendance: isAuthenticated && !attendanceRes?.error && attendanceRes?.data
+          ? (attendanceRes.data as Record<string, unknown>[]).map(mapStudentAttendanceRow)
+          : isAuthenticated
+            ? prev.studentAttendance
+            : [],
+        mediaAssets: isAuthenticated && !mediaAssetsRes?.error && mediaAssetsRes?.data
+          ? (mediaAssetsRes.data as Record<string, unknown>[]).map(mapMediaAssetRow)
+          : isAuthenticated
+            ? prev.mediaAssets
+            : [],
         payments: isAuthenticated
           ? paymentsRes?.data
             ? (paymentsRes.data as Record<string, unknown>[]).map(mapPaymentRow)
@@ -1237,10 +1389,17 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       { table: 'courses', label: 'Formations' },
       { table: 'course_modules', label: 'Modules' },
       { table: 'lessons', label: 'Leçons' },
+      { table: 'course_modalities', label: 'Modalités formations' },
+      { table: 'course_sessions', label: 'Sessions / Cohortes' },
+      { table: 'learning_entitlements', label: 'Droits d’accès LMS' },
+      { table: 'student_attendance', label: 'Présences' },
+      { table: 'media_assets', label: 'Bibliothèque médias' },
       { table: 'students', label: 'Étudiants' },
       { table: 'enrollments', label: 'Inscriptions' },
+      { table: 'installments', label: 'Échéanciers' },
       { table: 'payments', label: 'Paiements' },
       { table: 'certificates', label: 'Certificats' },
+      { table: 'announcements', label: 'Annonces ciblées' },
       { table: 'faqs', label: 'FAQ' },
       { table: 'news', label: 'Actualités' },
       { table: 'testimonials', label: 'Témoignages' },
@@ -1740,6 +1899,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!course || !enrollCheck.allowed) {
       return { ok: false, error: enrollCheck.reason || 'Formation introuvable.' };
     }
+    if (input.chosenModality && !isModalitySelectableForCourse(course, db.courseModalities, input.chosenModality)) {
+      return { ok: false, error: 'La modalité sélectionnée n’est pas activée pour cette formation.' };
+    }
 
     const client = getSupabaseClient();
     if (client) {
@@ -1789,6 +1951,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         p_payment_method_code: input.paymentMethodCode || null,
         p_payment_amount: input.paymentAmount && input.paymentAmount > 0 ? input.paymentAmount : null,
         p_transaction_ref: input.transactionRef?.trim() || null,
+        p_chosen_modality: input.chosenModality || null,
+        p_session_id: isUuid(input.sessionId) ? input.sessionId : null,
       });
 
       if (rpcError) {
@@ -1880,6 +2044,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: enrollmentId,
       studentId,
       courseId: course.id,
+      chosenModality: input.chosenModality,
+      sessionId: input.sessionId,
       status: newStudent.status,
       accessGranted: autoApprove,
       paymentPlan: input.paymentPlan,
@@ -1889,11 +2055,44 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       enrolledAt: now,
     };
 
+    const newPayment: Payment | null =
+      input.paymentMethodCode && input.paymentAmount && input.paymentAmount > 0
+        ? {
+            id: makeId('pay'),
+            reference: `CPA-PAY-${new Date().getFullYear()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+            studentId,
+            courseId: course.id,
+            enrollmentId,
+            amount: input.paymentAmount,
+            currency: course.currency,
+            paymentMethodCode: input.paymentMethodCode,
+            transactionRef: input.transactionRef?.trim() || 'À vérifier au secrétariat',
+            paymentKind: input.paymentPlan === 'installments' ? 'deposit' : 'tuition',
+            status: 'En attente',
+            paidAt: now,
+          }
+        : null;
+
     setDb((prev) => ({
       ...prev,
       users: [newUser, ...prev.users],
       students: [newStudent, ...prev.students],
       enrollments: [newEnrollment, ...prev.enrollments],
+      learningEntitlements: [
+        {
+          id: makeId('ent'),
+          enrollmentId,
+          studentId,
+          courseId: course.id,
+          sessionId: input.sessionId,
+          modalityCode: input.chosenModality,
+          isActive: autoApprove,
+          grantedReason: autoApprove ? 'Gratuit approuvé' : 'En attente de validation paiement',
+          grantedAt: autoApprove ? now : undefined,
+        },
+        ...prev.learningEntitlements,
+      ],
+      payments: newPayment ? [newPayment, ...prev.payments] : prev.payments,
     }));
     setSession({ userId, mfaVerified: false });
     return { ok: true, studentCode };
@@ -1903,6 +2102,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     courseId,
     paymentPlan,
     discountCode,
+    chosenModality,
+    sessionId,
   }) => {
     if (!currentStudent) return { ok: false, error: 'Connectez-vous avec un compte étudiant.' };
     if (db.enrollments.some((e) => e.studentId === currentStudent.id && e.courseId === courseId)) {
@@ -1912,6 +2113,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const enrollCheck = canEnrollInCourse(course);
     if (!course || !enrollCheck.allowed) {
       return { ok: false, error: enrollCheck.reason || 'Formation indisponible.' };
+    }
+    if (chosenModality && !isModalitySelectableForCourse(course, db.courseModalities, chosenModality)) {
+      return { ok: false, error: 'La modalité sélectionnée n’est pas activée pour cette formation.' };
     }
 
     const discount = discountCode
@@ -1932,6 +2136,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         id: enrollmentId,
         student_id: currentStudent.id,
         course_id: courseId,
+        chosen_modality: chosenModality ?? null,
+        session_id: isUuid(sessionId) ? sessionId : null,
         status: isFree ? 'Actif' : 'En attente de paiement',
         access_granted: isFree,
         payment_plan: paymentPlan,
@@ -1967,6 +2173,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       id: enrollmentId,
       studentId: currentStudent.id,
       courseId,
+      chosenModality,
+      sessionId,
       status: isFree ? 'Actif' : 'En attente de paiement',
       accessGranted: isFree,
       paymentPlan,
@@ -1978,6 +2186,20 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setDb((prev) => ({
       ...prev,
       enrollments: [enrollment, ...prev.enrollments],
+      learningEntitlements: [
+        {
+          id: makeId('ent'),
+          enrollmentId,
+          studentId: currentStudent.id,
+          courseId,
+          sessionId,
+          modalityCode: chosenModality,
+          isActive: isFree,
+          grantedReason: isFree ? 'Formation gratuite' : 'En attente de paiement',
+          grantedAt: isFree ? now : undefined,
+        },
+        ...prev.learningEntitlements,
+      ],
     }));
     return { ok: true, enrollmentId };
   };
@@ -2293,6 +2515,90 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     applyLocalState();
+    return { ok: true };
+  };
+
+  const updateVideoProgress: CpaContextValue['updateVideoProgress'] = async (
+    courseId,
+    lessonId,
+    watchedSeconds,
+    durationSeconds
+  ) => {
+    if (!currentStudent) return { ok: false, error: 'Compte étudiant requis.' };
+    const lesson = db.lessons.find((l) => l.id === lessonId);
+    const { watchPercent, meetsCompletionThreshold } = evaluateVideoWatchProgress({
+      watchedSeconds,
+      durationSeconds,
+      minWatchPercent: lesson?.minWatchPercent ?? 80,
+    });
+    const now = new Date().toISOString();
+    const prevRecord = db.lessonProgress.find(
+      (p) => p.studentId === currentStudent.id && p.lessonId === lessonId
+    );
+    const finalCompleted = Boolean(prevRecord?.isCompleted || meetsCompletionThreshold);
+
+    setDb((prev) => {
+      const existing = prev.lessonProgress.find(
+        (p) => p.studentId === currentStudent.id && p.lessonId === lessonId
+      );
+      if (existing) {
+        return {
+          ...prev,
+          lessonProgress: prev.lessonProgress.map((p) =>
+            p.id === existing.id
+              ? {
+                  ...p,
+                  lastPositionSeconds: Math.max(0, Math.round(watchedSeconds)),
+                  watchPercent: Math.max(p.watchPercent ?? 0, watchPercent),
+                  videoDurationSeconds: Math.max(0, Math.round(durationSeconds)),
+                  isCompleted: finalCompleted,
+                  completedAt: finalCompleted ? (p.completedAt || now) : undefined,
+                  updatedAt: now,
+                }
+              : p
+          ),
+        };
+      }
+      return {
+        ...prev,
+        lessonProgress: [
+          ...prev.lessonProgress,
+          {
+            id: makeId('prog'),
+            studentId: currentStudent.id,
+            lessonId,
+            courseId,
+            isCompleted: finalCompleted,
+            lastPositionSeconds: Math.max(0, Math.round(watchedSeconds)),
+            watchPercent,
+            videoDurationSeconds: Math.max(0, Math.round(durationSeconds)),
+            timeSpentMinutes: Math.max(1, Math.round(watchedSeconds / 60)),
+            personalNotes: '',
+            completedAt: finalCompleted ? now : undefined,
+            updatedAt: now,
+          },
+        ],
+      };
+    });
+
+    const client = getSupabaseClient();
+    if (client && isBrowserOnline()) {
+      const { error } = await client.from('lesson_progress').upsert(
+        {
+          student_id: currentStudent.id,
+          lesson_id: lessonId,
+          course_id: courseId,
+          last_position_seconds: Math.max(0, Math.round(watchedSeconds)),
+          watch_percent: Math.max(prevRecord?.watchPercent ?? 0, watchPercent),
+          video_duration_seconds: Math.max(0, Math.round(durationSeconds)),
+          is_completed: finalCompleted,
+          completed_at: finalCompleted ? (prevRecord?.completedAt || now) : null,
+          updated_at: now,
+        },
+        { onConflict: 'student_id,lesson_id' }
+      );
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    }
     return { ok: true };
   };
 
@@ -2666,6 +2972,17 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existing = courseInput.id ? db.courses.find((c) => c.id === courseInput.id) : undefined;
     const targetStatus: CourseStatus = courseInput.status ?? existing?.status ?? 'draft';
 
+    if (currentUser) {
+      const wfCheck = validateCourseWorkflowTransition(
+        existing?.status ?? 'draft',
+        targetStatus,
+        currentUser.role
+      );
+      if (!wfCheck.allowed) {
+        return { ok: false, error: wfCheck.reason || 'Transition de statut non autorisée.' };
+      }
+    }
+
     const candidate: Course = existing
       ? { ...existing, ...courseInput, updatedAt: now }
       : {
@@ -2696,10 +3013,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           startDate: courseInput.startDate || '2027-02-01',
           endDate: courseInput.endDate || '2027-04-01',
           modality: courseInput.modality || 'Hybride',
-          instructorId: courseInput.instructorId || db.instructors[0]?.id || '',
+          instructorId: courseInput.instructorId || currentInstructor?.id || db.instructors[0]?.id || '',
           certificateAvailable: courseInput.certificateAvailable ?? true,
           passingScore: courseInput.passingScore ?? 70,
           status: targetStatus,
+          reviewFeedback: courseInput.reviewFeedback,
+          createdBy: isUuid(currentUser?.id) ? currentUser?.id : undefined,
           isFeatured: courseInput.isFeatured ?? false,
           isRecommended: courseInput.isRecommended ?? false,
           createdAt: now,
@@ -2807,6 +3126,13 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const course = db.courses.find((c) => c.id === courseId);
     if (!course) return { ok: false, error: 'Formation introuvable.' };
 
+    if (currentUser) {
+      const wfCheck = validateCourseWorkflowTransition(course.status, status, currentUser.role);
+      if (!wfCheck.allowed) {
+        return { ok: false, error: wfCheck.reason || 'Transition non autorisée.' };
+      }
+    }
+
     if (status === 'published') {
       const check = validateCourseForPublishing({ ...course, status });
       if (!check.valid) {
@@ -2831,6 +3157,345 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
+  const submitCourseForReview: CpaContextValue['submitCourseForReview'] = async (courseId, notes) => {
+    const course = db.courses.find((c) => c.id === courseId);
+    if (!course) return { ok: false, error: 'Formation introuvable.' };
+    const now = new Date().toISOString();
+
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { data: rpcRes, error: rpcErr } = await client.rpc('submit_course_for_review', {
+        p_course_id: courseId,
+        p_notes: notes?.trim() || null,
+      });
+      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
+        await refreshAllData('course-submitted-for-review');
+        return { ok: true };
+      }
+      const { error } = await client
+        .from('courses')
+        .update({
+          status: 'in_review',
+          submitted_for_review_at: now,
+          review_feedback: notes?.trim() || course.reviewFeedback || null,
+        })
+        .eq('id', courseId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await client.from('notifications').insert({
+        recipient_role: 'super_admin',
+        notif_type: 'new_course',
+        title: `Formation soumise pour révision : ${course.title}`,
+        body: notes?.trim() || 'Le formateur demande la révision et mise en ligne de ce cours.',
+        channel: 'internal',
+        is_read: false,
+      });
+      await refreshAllData('course-submitted-for-review');
+      return { ok: true };
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      courses: prev.courses.map((c) =>
+        c.id === courseId
+          ? { ...c, status: 'in_review', submittedForReviewAt: now, reviewFeedback: notes?.trim() || c.reviewFeedback }
+          : c
+      ),
+      notifications: [
+        {
+          id: makeId('notif'),
+          recipientRole: 'super_admin',
+          notifType: 'new_course',
+          title: `Formation soumise pour révision : ${course.title}`,
+          body: notes?.trim() || 'Soumission pour révision académique.',
+          channel: 'internal',
+          isRead: false,
+          createdAt: now,
+        },
+        ...prev.notifications,
+      ],
+    }));
+    return { ok: true };
+  };
+
+  const reviewCourseSubmission: CpaContextValue['reviewCourseSubmission'] = async (
+    courseId,
+    decision,
+    feedback
+  ) => {
+    const course = db.courses.find((c) => c.id === courseId);
+    if (!course) return { ok: false, error: 'Formation introuvable.' };
+    if (decision === 'published') {
+      const check = validateCourseForPublishing({ ...course, status: decision });
+      if (!check.valid) return { ok: false, error: check.errors[0] };
+    }
+    const now = new Date().toISOString();
+
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { data: rpcRes, error: rpcErr } = await client.rpc('admin_review_course', {
+        p_course_id: courseId,
+        p_decision: decision,
+        p_feedback: feedback?.trim() || null,
+      });
+      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
+        await refreshAllData('course-reviewed');
+        return { ok: true };
+      }
+      const { error } = await client
+        .from('courses')
+        .update({
+          status: decision,
+          review_feedback: feedback?.trim() || null,
+          reviewed_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+          reviewed_at: now,
+        })
+        .eq('id', courseId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('course-reviewed');
+      return { ok: true };
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      courses: prev.courses.map((c) =>
+        c.id === courseId
+          ? {
+              ...c,
+              status: decision,
+              reviewFeedback: feedback?.trim() || undefined,
+              reviewedBy: currentUser?.email,
+              reviewedAt: now,
+            }
+          : c
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const saveCourseModalities: CpaContextValue['saveCourseModalities'] = async (courseId, items) => {
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const rows = items.map((item) => ({
+        course_id: courseId,
+        modality_code: item.modalityCode,
+        is_enabled: item.isEnabled,
+        custom_price: item.customPrice ?? null,
+        max_seats: item.maxSeats ?? null,
+        schedule_summary: item.scheduleSummary ?? null,
+        venue_details: item.venueDetails ?? null,
+        notes: item.notes ?? null,
+      }));
+      const { error } = await client
+        .from('course_modalities')
+        .upsert(rows, { onConflict: 'course_id,modality_code' });
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await recordAuditRemote(client, 'COURSE_MODALITIES_UPDATED', 'course_modalities', courseId, {
+        enabled: items.filter((i) => i.isEnabled).map((i) => i.modalityCode),
+      });
+      await refreshAllData('course-modalities-saved');
+      return { ok: true };
+    }
+
+    setDb((prev) => {
+      const others = prev.courseModalities.filter((m) => m.courseId !== courseId);
+      const next = items.map((item) => ({
+        id: makeId('modcfg'),
+        courseId,
+        ...item,
+      }));
+      return { ...prev, courseModalities: [...others, ...next] };
+    });
+    return { ok: true };
+  };
+
+  const saveCourseSession: CpaContextValue['saveCourseSession'] = async (sessionInput) => {
+    const existing = sessionInput.id ? db.courseSessions.find((s) => s.id === sessionInput.id) : undefined;
+    const session: CourseSession = existing
+      ? { ...existing, ...sessionInput }
+      : {
+          id: isUuid(sessionInput.id) ? sessionInput.id! : makeId('sess'),
+          courseId: sessionInput.courseId,
+          title: (sessionInput.title || 'Nouvelle cohorte').trim(),
+          code: (sessionInput.code || `COH-${String(db.courseSessions.length + 1).padStart(2, '0')}`).trim(),
+          modalityCode: sessionInput.modalityCode || 'in_person',
+          startDate: sessionInput.startDate || new Date().toISOString().slice(0, 10),
+          endDate: sessionInput.endDate,
+          scheduleText: sessionInput.scheduleText || 'Lundi - Mercredi · 16h - 18h',
+          campusLocation: sessionInput.campusLocation || db.siteSettings.address,
+          roomName: sessionInput.roomName,
+          maxSeats: sessionInput.maxSeats || 25,
+          instructorId: sessionInput.instructorId,
+          status: sessionInput.status || 'open',
+          notes: sessionInput.notes,
+        };
+
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { data: row, error } = await client
+        .from('course_sessions')
+        .upsert(
+          {
+            id: session.id,
+            course_id: session.courseId,
+            title: session.title,
+            code: session.code,
+            modality_code: session.modalityCode,
+            start_date: session.startDate,
+            end_date: session.endDate || null,
+            schedule_text: session.scheduleText,
+            campus_location: session.campusLocation,
+            room_name: session.roomName || null,
+            max_seats: session.maxSeats,
+            instructor_id: isUuid(session.instructorId) ? session.instructorId : null,
+            status: session.status,
+            notes: session.notes || null,
+          },
+          { onConflict: 'id' }
+        )
+        .select('*')
+        .single();
+      if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('course-session-saved');
+      return { ok: true, data: mapCourseSessionRow(row as Record<string, unknown>) };
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      courseSessions: existing
+        ? prev.courseSessions.map((s) => (s.id === existing.id ? session : s))
+        : [...prev.courseSessions, session],
+    }));
+    return { ok: true, data: session };
+  };
+
+  const deleteCourseSession: CpaContextValue['deleteCourseSession'] = async (sessionId) => {
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('course_sessions').delete().eq('id', sessionId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('course-session-deleted');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      courseSessions: prev.courseSessions.filter((s) => s.id !== sessionId),
+    }));
+    return { ok: true };
+  };
+
+  const assignInstructorToSession: CpaContextValue['assignInstructorToSession'] = async (
+    instructorId,
+    sessionId,
+    roleLabel = 'Formateur principal'
+  ) => {
+    const session = db.courseSessions.find((s) => s.id === sessionId);
+    const now = new Date().toISOString();
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('instructor_sessions').upsert(
+        {
+          instructor_id: instructorId,
+          session_id: sessionId,
+          role_label: roleLabel,
+          assigned_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        },
+        { onConflict: 'instructor_id,session_id' }
+      );
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await client.from('course_sessions').update({ instructor_id: instructorId }).eq('id', sessionId);
+      await client.from('instructor_assignment_logs').insert({
+        instructor_id: instructorId,
+        course_id: session?.courseId ?? null,
+        session_id: sessionId,
+        action: 'assigned',
+        acted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        acted_by_email: currentUser?.email ?? null,
+        notes: roleLabel,
+      });
+      await refreshAllData('instructor-session-assigned');
+      return { ok: true };
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      courseSessions: prev.courseSessions.map((s) =>
+        s.id === sessionId ? { ...s, instructorId } : s
+      ),
+      instructorSessions: [
+        ...prev.instructorSessions.filter(
+          (a) => !(a.instructorId === instructorId && a.sessionId === sessionId)
+        ),
+        { id: makeId('isess'), instructorId, sessionId, roleLabel, assignedAt: now },
+      ],
+      instructorAssignmentLogs: [
+        {
+          id: makeId('ialog'),
+          instructorId,
+          courseId: session?.courseId,
+          sessionId,
+          action: 'assigned',
+          actedByEmail: currentUser?.email,
+          notes: roleLabel,
+          createdAt: now,
+        },
+        ...prev.instructorAssignmentLogs,
+      ],
+    }));
+    return { ok: true };
+  };
+
+  const unassignInstructorFromSession: CpaContextValue['unassignInstructorFromSession'] = async (
+    instructorId,
+    sessionId
+  ) => {
+    const session = db.courseSessions.find((s) => s.id === sessionId);
+    const now = new Date().toISOString();
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      await client
+        .from('instructor_sessions')
+        .delete()
+        .eq('instructor_id', instructorId)
+        .eq('session_id', sessionId);
+      await client.from('instructor_assignment_logs').insert({
+        instructor_id: instructorId,
+        course_id: session?.courseId ?? null,
+        session_id: sessionId,
+        action: 'unassigned',
+        acted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        acted_by_email: currentUser?.email ?? null,
+      });
+      await refreshAllData('instructor-session-unassigned');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      instructorSessions: prev.instructorSessions.filter(
+        (a) => !(a.instructorId === instructorId && a.sessionId === sessionId)
+      ),
+      instructorAssignmentLogs: [
+        {
+          id: makeId('ialog'),
+          instructorId,
+          courseId: session?.courseId,
+          sessionId,
+          action: 'unassigned',
+          actedByEmail: currentUser?.email,
+          createdAt: now,
+        },
+        ...prev.instructorAssignmentLogs,
+      ],
+    }));
+    return { ok: true };
+  };
+
   const archiveCourse: CpaContextValue['archiveCourse'] = async (courseId) =>
     updateCourseStatus(courseId, 'archived');
 
@@ -2842,8 +3507,13 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : {
           id: isUuid(modInput.id) ? modInput.id! : makeId('mod'),
           courseId: modInput.courseId,
-          title: modInput.title || `Module ${nextOrder}`,
+          title: modInput.title || `Chapitre ${nextOrder}`,
           description: modInput.description || '',
+          objectives: modInput.objectives || [],
+          coverImageUrl: modInput.coverImageUrl,
+          estimatedMinutes: modInput.estimatedMinutes ?? 60,
+          prerequisiteModuleId: modInput.prerequisiteModuleId,
+          completionRule: modInput.completionRule ?? 'all_lessons',
           sortOrder: modInput.sortOrder ?? nextOrder,
           isPublished: modInput.isPublished ?? true,
         };
@@ -2859,6 +3529,11 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             course_id: mod.courseId,
             title: mod.title,
             description: mod.description,
+            objectives: mod.objectives ?? [],
+            cover_image_url: mod.coverImageUrl || null,
+            estimated_minutes: mod.estimatedMinutes ?? 0,
+            prerequisite_module_id: isUuid(mod.prerequisiteModuleId) ? mod.prerequisiteModuleId : null,
+            completion_rule: mod.completionRule ?? 'all_lessons',
             sort_order: mod.sortOrder,
             is_published: mod.isPublished,
           },
@@ -2878,23 +3553,72 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true, data: mod };
   };
 
+  const reorderModules: CpaContextValue['reorderModules'] = async (courseId, orderedModuleIds) => {
+    const orderMap = new Map(orderedModuleIds.map((id, idx) => [id, idx + 1]));
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      for (const [id, sortOrder] of orderMap.entries()) {
+        await client.from('course_modules').update({ sort_order: sortOrder }).eq('id', id);
+      }
+      await refreshAllData('modules-reordered');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      modules: prev.modules.map((m) =>
+        m.courseId === courseId && orderMap.has(m.id) ? { ...m, sortOrder: orderMap.get(m.id)! } : m
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const deleteModule: CpaContextValue['deleteModule'] = async (moduleId) => {
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('course_modules').delete().eq('id', moduleId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('module-deleted');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      modules: prev.modules.filter((m) => m.id !== moduleId),
+      lessons: prev.lessons.filter((l) => l.moduleId !== moduleId),
+    }));
+    return { ok: true };
+  };
+
   const saveLesson: CpaContextValue['saveLesson'] = async (lesInput) => {
     const existing = lesInput.id ? db.lessons.find((l) => l.id === lesInput.id) : undefined;
     const nextOrder = db.lessons.filter((l) => l.moduleId === lesInput.moduleId).length + 1;
+    const safeHtml = lesInput.htmlContent !== undefined ? sanitizeRichHtml(lesInput.htmlContent) : existing?.htmlContent;
     const les: Lesson = existing
-      ? { ...existing, ...lesInput }
+      ? { ...existing, ...lesInput, htmlContent: safeHtml }
       : {
           id: isUuid(lesInput.id) ? lesInput.id! : makeId('les'),
           moduleId: lesInput.moduleId,
           courseId: lesInput.courseId,
           title: lesInput.title || `Leçon ${nextOrder}`,
+          description: lesInput.description,
           contentType: lesInput.contentType || 'text',
           videoUrl: lesInput.videoUrl,
+          videoProvider: lesInput.videoProvider,
+          videoStoragePath: lesInput.videoStoragePath,
+          videoSources: lesInput.videoSources,
+          captionsUrl: lesInput.captionsUrl,
+          thumbnailUrl: lesInput.thumbnailUrl,
+          transcript: lesInput.transcript,
+          minWatchPercent: lesInput.minWatchPercent ?? 80,
           textContent: lesInput.textContent || '',
+          htmlContent: safeHtml,
+          interactiveData: lesInput.interactiveData,
           durationMinutes: lesInput.durationMinutes || 20,
           sortOrder: lesInput.sortOrder ?? nextOrder,
           isFreePreview: lesInput.isFreePreview ?? false,
           isPublished: lesInput.isPublished ?? true,
+          status: lesInput.status ?? 'published',
           resources: lesInput.resources || [],
         };
 
@@ -2909,19 +3633,51 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             module_id: les.moduleId,
             course_id: les.courseId,
             title: les.title,
+            description: les.description ?? null,
             content_type: les.contentType,
             video_url: les.videoUrl ?? null,
+            video_provider: les.videoProvider ?? null,
+            video_storage_path: les.videoStoragePath ?? null,
+            video_sources: les.videoSources ?? [],
+            captions_url: les.captionsUrl ?? null,
+            thumbnail_url: les.thumbnailUrl ?? null,
+            transcript: les.transcript ?? null,
+            min_watch_percent: les.minWatchPercent ?? 80,
             text_content: les.textContent,
+            html_content: les.htmlContent ?? null,
+            interactive_data: les.interactiveData ?? {},
             duration_minutes: les.durationMinutes,
             sort_order: les.sortOrder,
             is_free_preview: les.isFreePreview,
             is_published: les.isPublished,
+            status: les.status ?? 'published',
           },
           { onConflict: 'id' }
         )
         .select('*')
         .single();
       if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
+
+      // Synchroniser les ressources attachées
+      if (les.resources) {
+        await client.from('lesson_resources').delete().eq('lesson_id', les.id);
+        if (les.resources.length > 0) {
+          await client.from('lesson_resources').insert(
+            les.resources.map((res) => ({
+              id: isUuid(res.id) ? res.id : makeId('res'),
+              lesson_id: les.id,
+              title: res.title,
+              file_type: res.fileType,
+              file_url: res.fileUrl,
+              storage_path: res.storagePath ?? null,
+              mime_type: res.mimeType ?? null,
+              file_size_kb: res.fileSizeKb ?? null,
+              is_downloadable: res.isDownloadable,
+            }))
+          );
+        }
+      }
+
       await refreshAllData('lesson-saved');
       return { ok: true, data: mapLessonRow(row as Record<string, unknown>, les.resources) };
     }
@@ -2931,6 +3687,190 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       lessons: existing ? prev.lessons.map((l) => (l.id === existing.id ? les : l)) : [...prev.lessons, les],
     }));
     return { ok: true, data: les };
+  };
+
+  const reorderLessons: CpaContextValue['reorderLessons'] = async (moduleId, orderedLessonIds) => {
+    const orderMap = new Map(orderedLessonIds.map((id, idx) => [id, idx + 1]));
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      for (const [id, sortOrder] of orderMap.entries()) {
+        await client.from('lessons').update({ sort_order: sortOrder }).eq('id', id);
+      }
+      await refreshAllData('lessons-reordered');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      lessons: prev.lessons.map((l) =>
+        l.moduleId === moduleId && orderMap.has(l.id) ? { ...l, sortOrder: orderMap.get(l.id)! } : l
+      ),
+    }));
+    return { ok: true };
+  };
+
+  const deleteLesson: CpaContextValue['deleteLesson'] = async (lessonId) => {
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('lessons').delete().eq('id', lessonId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('lesson-deleted');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      lessons: prev.lessons.filter((l) => l.id !== lessonId),
+    }));
+    return { ok: true };
+  };
+
+  const uploadMediaAsset: CpaContextValue['uploadMediaAsset'] = async ({
+    file,
+    bucket,
+    courseId,
+    title,
+  }) => {
+    const uploadRes = await uploadAssetToBucket({
+      bucket,
+      file,
+      folder: courseId || currentUser?.id || 'cpa',
+    });
+    if (!uploadRes.ok || !uploadRes.storagePath) {
+      return { ok: false, error: uploadRes.error || 'Échec du téléversement.' };
+    }
+
+    const asset: MediaAsset = {
+      id: makeId('media'),
+      ownerProfileId: isUuid(currentUser?.id) ? currentUser?.id : undefined,
+      courseId,
+      bucketName: bucket,
+      storagePath: uploadRes.storagePath,
+      publicUrl: uploadRes.publicUrl,
+      title: (title || file.name).trim(),
+      assetType: inferAssetTypeFromFile(file),
+      mimeType: uploadRes.mimeType,
+      fileSizeBytes: uploadRes.fileSizeBytes,
+      createdAt: new Date().toISOString(),
+    };
+
+    const client = getSupabaseClient();
+    if (client && isBrowserOnline()) {
+      const { data: row, error } = await client
+        .from('media_assets')
+        .insert({
+          id: asset.id,
+          owner_profile_id: asset.ownerProfileId ?? null,
+          course_id: isUuid(courseId) ? courseId : null,
+          bucket_name: asset.bucketName,
+          storage_path: asset.storagePath,
+          public_url: asset.publicUrl ?? null,
+          title: asset.title,
+          asset_type: asset.assetType,
+          mime_type: asset.mimeType ?? null,
+          file_size_bytes: asset.fileSizeBytes ?? null,
+        })
+        .select('*')
+        .single();
+      if (!error && row) {
+        await refreshAllData('media-asset-uploaded');
+        return { ok: true, data: mapMediaAssetRow(row as Record<string, unknown>) };
+      }
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      mediaAssets: [asset, ...prev.mediaAssets],
+    }));
+    return { ok: true, data: asset };
+  };
+
+  const deleteMediaAsset: CpaContextValue['deleteMediaAsset'] = async (assetId) => {
+    const asset = db.mediaAssets.find((a) => a.id === assetId);
+    if (!asset) return { ok: false, error: 'Média introuvable.' };
+
+    await removeAssetFromBucket({
+      bucket: asset.bucketName as StorageBucketName,
+      storagePath: asset.storagePath,
+    });
+
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('media_assets').delete().eq('id', assetId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('media-asset-deleted');
+      return { ok: true };
+    }
+
+    setDb((prev) => ({
+      ...prev,
+      mediaAssets: prev.mediaAssets.filter((a) => a.id !== assetId),
+    }));
+    return { ok: true };
+  };
+
+  const recordSessionAttendance: CpaContextValue['recordSessionAttendance'] = async (
+    sessionId,
+    attendanceDate,
+    records
+  ) => {
+    const session = db.courseSessions.find((s) => s.id === sessionId);
+    if (!session) return { ok: false, error: 'Session introuvable.' };
+    const now = new Date().toISOString();
+
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { data: rpcRes, error: rpcErr } = await client.rpc('record_attendance_batch', {
+        p_session_id: sessionId,
+        p_attendance_date: attendanceDate,
+        p_records: records,
+      });
+      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
+        await refreshAllData('attendance-recorded');
+        return { ok: true };
+      }
+      const rows = records.map((r) => ({
+        session_id: sessionId,
+        course_id: session.courseId,
+        student_id: r.studentId,
+        attendance_date: attendanceDate,
+        status: r.status,
+        notes: r.notes?.trim() || null,
+        recorded_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      }));
+      const { error } = await client
+        .from('student_attendance')
+        .upsert(rows, { onConflict: 'session_id,student_id,attendance_date' });
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('attendance-recorded');
+      return { ok: true };
+    }
+
+    setDb((prev) => {
+      const remaining = prev.studentAttendance.filter(
+        (a) =>
+          !(
+            a.sessionId === sessionId &&
+            a.attendanceDate === attendanceDate &&
+            records.some((r) => r.studentId === a.studentId)
+          )
+      );
+      const added = records.map((r) => ({
+        id: makeId('attd'),
+        sessionId,
+        courseId: session.courseId,
+        studentId: r.studentId,
+        attendanceDate,
+        status: r.status,
+        notes: r.notes,
+        recordedBy: currentUser?.email,
+        updatedAt: now,
+      }));
+      return { ...prev, studentAttendance: [...added, ...remaining] };
+    });
+    return { ok: true };
   };
 
   const saveExam: CpaContextValue['saveExam'] = async (exam) => {
@@ -2957,11 +3897,28 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           duration_minutes: normalizedExam.durationMinutes,
           passing_score: normalizedExam.passingScore,
           max_attempts: normalizedExam.maxAttempts,
+          available_from: normalizedExam.availableFrom || null,
+          available_until: normalizedExam.availableUntil || null,
+          shuffle_questions: Boolean(normalizedExam.shuffleQuestions),
+          grading_mode: normalizedExam.gradingMode ?? 'mixed',
+          results_published: normalizedExam.resultsPublished ?? true,
           is_published: normalizedExam.isPublished,
         },
         { onConflict: 'id' }
       );
       if (exErr) return { ok: false, error: parseSupabaseError(exErr).userMessage };
+
+      const keptIds = normalizedExam.questions.map((q) => q.id);
+      const { data: existingQs } = await client
+        .from('questions')
+        .select('id')
+        .eq('exam_id', normalizedExam.id);
+      const toDelete = (existingQs ?? [])
+        .map((r) => String((r as { id: string }).id))
+        .filter((id) => !keptIds.includes(id));
+      if (toDelete.length > 0) {
+        await client.from('questions').delete().in('id', toDelete);
+      }
 
       if (normalizedExam.questions.length > 0) {
         const { error: qErr } = await client.from('questions').upsert(
@@ -2972,6 +3929,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             prompt: q.prompt,
             options: q.options,
             correct_answers: q.correctAnswers,
+            explanation: q.explanation ?? null,
             points: q.points,
             sort_order: q.sortOrder,
           })),
@@ -2997,6 +3955,22 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     return { ok: true, data: normalizedExam };
+  };
+
+  const deleteExam: CpaContextValue['deleteExam'] = async (examId) => {
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('exams').delete().eq('id', examId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('exam-deleted');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      exams: prev.exams.filter((e) => e.id !== examId),
+    }));
+    return { ok: true };
   };
 
   const saveCategory: CpaContextValue['saveCategory'] = async (catInput) => {
@@ -3410,6 +4384,38 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
+  const setPaymentUnderReview: CpaContextValue['setPaymentUnderReview'] = async (paymentId) => {
+    const payment = db.payments.find((p) => p.id === paymentId);
+    if (!payment) return { ok: false, error: 'Paiement introuvable.' };
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { data: rpcRes, error: rpcErr } = await client.rpc('confirm_payment_and_grant_access', {
+        p_payment_id: paymentId,
+        p_action: 'En vérification',
+        p_reason: null,
+      });
+      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
+        await refreshAllData('payment-under-review');
+        return { ok: true };
+      }
+      const { error } = await client
+        .from('payments')
+        .update({ status: 'En vérification' })
+        .eq('id', paymentId);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('payment-under-review');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      payments: prev.payments.map((p) =>
+        p.id === paymentId ? { ...p, status: 'En vérification' } : p
+      ),
+    }));
+    return { ok: true };
+  };
+
   const validatePayment: CpaContextValue['validatePayment'] = async (paymentId) => {
     const payment = db.payments.find((p) => p.id === paymentId);
     if (!payment || payment.status === 'Validé') {
@@ -3427,6 +4433,16 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           error: 'Validation de paiement strictement bloquée hors ligne. Reconnectez-vous à Supabase.',
         };
       }
+      const { data: rpcRes, error: rpcErr } = await client.rpc('confirm_payment_and_grant_access', {
+        p_payment_id: paymentId,
+        p_action: 'Validé',
+        p_reason: null,
+      });
+      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
+        await refreshAllData('payment-validated');
+        return { ok: true };
+      }
+
       const { error: payErr } = await client
         .from('payments')
         .update({
@@ -3493,6 +4509,11 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               validatedAt: now,
             }
           : e
+      ),
+      learningEntitlements: prev.learningEntitlements.map((le) =>
+        le.enrollmentId === payment.enrollmentId
+          ? { ...le, isActive: true, grantedReason: `Paiement ${payment.reference} validé`, grantedAt: now }
+          : le
       ),
       students: prev.students.map((s) =>
         s.id === payment.studentId ? { ...s, status: 'Actif' } : s
@@ -3584,6 +4605,48 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? { ...e, totalPaid: Math.max(0, e.totalPaid - payment.amount) }
           : e
       ),
+    }));
+    return { ok: true };
+  };
+
+  const saveInstallmentsForEnrollment: CpaContextValue['saveInstallmentsForEnrollment'] = async (
+    enrollmentId,
+    items
+  ) => {
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      await client.from('installments').delete().eq('enrollment_id', enrollmentId);
+      if (items.length > 0) {
+        const { error } = await client.from('installments').insert(
+          items.map((item) => ({
+            enrollment_id: enrollmentId,
+            installment_number: item.installmentNumber,
+            amount_due: item.amountDue,
+            amount_paid: 0,
+            due_date: item.dueDate,
+            status: item.status ?? 'pending',
+          }))
+        );
+        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      }
+      await refreshAllData('installments-saved');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      installments: [
+        ...prev.installments.filter((i) => i.enrollmentId !== enrollmentId),
+        ...items.map((item) => ({
+          id: makeId('instm'),
+          enrollmentId,
+          installmentNumber: item.installmentNumber,
+          amountDue: item.amountDue,
+          amountPaid: 0,
+          dueDate: item.dueDate,
+          status: item.status ?? ('pending' as const),
+        })),
+      ],
     }));
     return { ok: true };
   };
@@ -4018,6 +5081,55 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
+  const publishTargetedAnnouncement: CpaContextValue['publishTargetedAnnouncement'] = async ({
+    title,
+    content,
+    targetAudience,
+    courseId,
+    sessionId,
+    expiresAt,
+  }) => {
+    const now = new Date().toISOString();
+    const id = makeId('ann');
+    const client = getSupabaseClient();
+    if (client) {
+      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+      const { error } = await client.from('announcements').insert({
+        id,
+        title: title.trim(),
+        content: content.trim(),
+        target_audience: targetAudience,
+        course_id: isUuid(courseId) ? courseId : null,
+        session_id: isUuid(sessionId) ? sessionId : null,
+        expires_at: expiresAt || null,
+        created_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        is_published: true,
+      });
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+      await refreshAllData('targeted-announcement-published');
+      return { ok: true };
+    }
+    setDb((prev) => ({
+      ...prev,
+      announcements: [
+        {
+          id,
+          title: title.trim(),
+          content: content.trim(),
+          targetAudience,
+          courseId,
+          sessionId,
+          expiresAt,
+          createdBy: currentUser?.email,
+          isPublished: true,
+          createdAt: now,
+        },
+        ...prev.announcements,
+      ],
+    }));
+    return { ok: true };
+  };
+
   const saveNotificationTemplate: CpaContextValue['saveNotificationTemplate'] = async (tpl) => {
     const client = getSupabaseClient();
     if (client) {
@@ -4372,6 +5484,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateStudentProfile,
         markNotificationRead,
         markLessonComplete,
+        updateVideoProgress,
         saveLessonNotes,
         submitExamAttempt,
         gradeExamAttemptManual,
@@ -4379,10 +5492,25 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         subscribeNewsletter,
         saveCourse,
         updateCourseStatus,
+        submitCourseForReview,
+        reviewCourseSubmission,
+        saveCourseModalities,
+        saveCourseSession,
+        deleteCourseSession,
+        assignInstructorToSession,
+        unassignInstructorFromSession,
         archiveCourse,
         saveModule,
+        reorderModules,
+        deleteModule,
         saveLesson,
+        reorderLessons,
+        deleteLesson,
+        uploadMediaAsset,
+        deleteMediaAsset,
+        recordSessionAttendance,
         saveExam,
+        deleteExam,
         saveCategory,
         deleteCategory,
         addStudentManual,
@@ -4391,9 +5519,11 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         validateEnrollment,
         createInstructorAccount,
         assignInstructorToCourse,
+        setPaymentUnderReview,
         validatePayment,
         refusePayment,
         refundPayment,
+        saveInstallmentsForEnrollment,
         savePaymentMethod,
         saveDiscountCode,
         grantScholarship,
@@ -4404,6 +5534,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveNews,
         saveFaq,
         sendAnnouncement,
+        publishTargetedAnnouncement,
         saveNotificationTemplate,
         replySupportMessage,
         createAdminUser,

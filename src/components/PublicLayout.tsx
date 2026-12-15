@@ -302,7 +302,7 @@ export const PublicLayout: React.FC<PublicLayoutProps> = ({ currentPath, onNavig
             <span>
               © {new Date().getFullYear()} {db.siteSettings.institutionName} ({db.siteSettings.shortName}). Tous droits réservés.
             </span>
-            <span>CPA Platform 8.0</span>
+            <span>CPA Platform 9.0</span>
           </div>
         </div>
       </footer>

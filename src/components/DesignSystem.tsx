@@ -153,25 +153,59 @@ export const StatusText: React.FC<{
 };
 
 export function getStatusTone(status: string): 'success' | 'warning' | 'danger' | 'neutral' {
-  if (['Validé', 'Actif', 'Inscrit', 'Diplômé', 'published', 'valid', 'approved', 'resolved'].includes(status)) {
+  if (
+    [
+      'Validé',
+      'Actif',
+      'Inscrit',
+      'Diplômé',
+      'published',
+      'valid',
+      'approved',
+      'resolved',
+      'present',
+      'open',
+      'paid',
+    ].includes(status)
+  ) {
     return 'success';
   }
   if (
     [
       'En attente',
+      'En vérification',
       'En attente de validation',
       'En attente de paiement',
       'Nouveau',
       'pending_review',
       'pending',
       'preparing',
+      'in_review',
       'draft',
       'in_progress',
+      'planned',
+      'late',
+      'Partiellement payé',
     ].includes(status)
   ) {
     return 'warning';
   }
-  if (['Refusé', 'Suspendu', 'Archivé', 'Annulé', 'revoked', 'rejected', 'Remboursé', 'suspended', 'archived'].includes(status)) {
+  if (
+    [
+      'Refusé',
+      'Suspendu',
+      'Archivé',
+      'Annulé',
+      'revoked',
+      'rejected',
+      'Remboursé',
+      'suspended',
+      'archived',
+      'absent',
+      'cancelled',
+      'overdue',
+    ].includes(status)
+  ) {
     return 'danger';
   }
   return 'neutral';

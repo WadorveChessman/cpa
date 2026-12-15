@@ -4,35 +4,53 @@ import {
   canAccessSuperAdmin,
   canEnrollInCourse,
   canStudentAccessCourse,
+  canUnlockModule,
   checkCertificateEligibility,
   computeCourseProgress,
   computeFinancialSummary,
+  computeStudentAttendanceRate,
   computeSuperAdminMetrics,
   createEnrollmentPriceSnapshot,
+  evaluateVideoWatchProgress,
   formatOfficialCoordinatesLine,
   formatTelHref,
   generateNextStudentCode,
+  getEnabledCourseModalities,
+  getSelectableSessionsForCourse,
   gradeExamSubmission,
   isActionAllowedOffline,
+  isModalitySelectableForCourse,
   resolveSyncConflict,
   roleHasPermission,
   sanitizeMapUrl,
+  shuffleExamQuestions,
   validateCourseForPublishing,
+  validateCourseWorkflowTransition,
 } from './domainRules';
+import {
+  estimateReadingMinutes,
+  plainTextToHtml,
+  sanitizeRichHtml,
+  stripHtmlToText,
+} from './htmlSanitizer';
 import { parseSupabaseError } from './supabaseClient';
 import { createEmptyCpaState } from './supabaseMappers';
 import type {
   Course,
+  CourseModalityConfig,
   CourseModule,
+  CourseSession,
   DiscountCode,
   Enrollment,
   Exam,
+  LearningEntitlement,
   Lesson,
   LessonProgress,
   Payment,
   RoleConfig,
   Scholarship,
   Student,
+  StudentAttendance,
 } from '../types/cpa';
 
 const sampleCourse: Course = {
@@ -578,5 +596,252 @@ test('createEmptyCpaState returns zero demo records and preserves official CPA c
   assert.equal(empty.siteSettings.phone, '+509 3355 1309');
   assert.equal(empty.siteSettings.secondaryPhone, '+509 4035 5128');
 });
+
+test('sanitizeRichHtml strips XSS vectors while preserving safe pedagogical formatting', () => {
+  const dirty = [
+    '<h2>Introduction</h2>',
+    '<script>alert("xss")</script>',
+    '<iframe src="https://evil.test"></iframe>',
+    '<p onclick="steal()">Texte <strong>important</strong> et <a href="javascript:alert(1)">lien malveillant</a>.</p>',
+    '<p><a href="https://cpa.edu/guide.pdf" target="_blank">Guide officiel</a></p>',
+    '<img src="https://cpa.edu/img.png" onerror="alert(2)" alt="Schema" />',
+    '<div data-callout="tip"><p>Astuce pratique</p></div>',
+  ].join('');
+  const clean = sanitizeRichHtml(dirty);
+  assert.equal(clean.includes('<script'), false);
+  assert.equal(clean.includes('<iframe'), false);
+  assert.equal(clean.includes('onclick'), false);
+  assert.equal(clean.includes('onerror'), false);
+  assert.equal(clean.includes('javascript:'), false);
+  assert.equal(clean.includes('<h2>Introduction</h2>'), true);
+  assert.equal(clean.includes('<strong>important</strong>'), true);
+  assert.equal(clean.includes('rel="noopener noreferrer"'), true);
+  assert.equal(clean.includes('data-callout="tip"'), true);
+
+  assert.equal(stripHtmlToText('<h2>Chapitre 1</h2><p>Bonjour&nbsp;monde</p>'), 'Chapitre 1 Bonjour monde');
+  assert.equal(plainTextToHtml('Ligne 1\nLigne 2'), '<p>Ligne 1<br />Ligne 2</p>');
+  assert.equal(estimateReadingMinutes('<p>Un deux trois quatre</p>').words, 4);
+});
+
+test('validateCourseWorkflowTransition restricts instructors to draft/preparing/in_review while allowing super_admin full control', () => {
+  assert.equal(validateCourseWorkflowTransition('draft', 'in_review', 'instructor').allowed, true);
+  assert.equal(validateCourseWorkflowTransition('preparing', 'in_review', 'instructor').allowed, true);
+  assert.equal(validateCourseWorkflowTransition('draft', 'published', 'instructor').allowed, false);
+  assert.equal(validateCourseWorkflowTransition('in_review', 'approved', 'instructor').allowed, false);
+  assert.equal(validateCourseWorkflowTransition('in_review', 'published', 'super_admin').allowed, true);
+  assert.equal(validateCourseWorkflowTransition('published', 'suspended', 'super_admin').allowed, true);
+  assert.equal(validateCourseWorkflowTransition('draft', 'in_review', 'student').allowed, false);
+});
+
+test('course modalities and cohort sessions enforce Super Admin activation and remaining capacity', () => {
+  const modalities: CourseModalityConfig[] = [
+    { id: 'cm1', courseId: 'c1', modalityCode: 'online_video', isEnabled: true, maxSeats: 40 },
+    { id: 'cm2', courseId: 'c1', modalityCode: 'in_person', isEnabled: false, maxSeats: 20 },
+  ];
+  const enabled = getEnabledCourseModalities(sampleCourse, modalities);
+  assert.equal(enabled.length, 1);
+  assert.equal(enabled[0].modalityCode, 'online_video');
+  assert.equal(isModalitySelectableForCourse(sampleCourse, modalities, 'online_video'), true);
+  assert.equal(isModalitySelectableForCourse(sampleCourse, modalities, 'in_person'), false);
+
+  const sessions: CourseSession[] = [
+    {
+      id: 'sess1',
+      courseId: 'c1',
+      title: 'Cohorte Janvier',
+      code: 'S-JAN',
+      modalityCode: 'in_person',
+      startDate: '2027-01-15',
+      scheduleText: 'Lun & Mer 17h-19h',
+      campusLocation: 'Port-de-Paix',
+      maxSeats: 1,
+      status: 'open',
+    },
+    {
+      id: 'sess2',
+      courseId: 'c1',
+      title: 'Cohorte Vidéo',
+      code: 'S-VID',
+      modalityCode: 'online_video',
+      startDate: '2027-01-20',
+      scheduleText: 'Asynchrone + Live samedi',
+      campusLocation: 'En ligne',
+      maxSeats: 10,
+      status: 'open',
+    },
+  ];
+  const enrollments: Enrollment[] = [
+    {
+      id: 'e1',
+      studentId: 'stu1',
+      courseId: 'c1',
+      sessionId: 'sess1',
+      status: 'Actif',
+      accessGranted: true,
+      paymentPlan: 'full',
+      totalDue: 20000,
+      totalPaid: 20000,
+      discountAmount: 0,
+      scholarshipAmount: 0,
+      enrolledAt: '2026-12-09T09:00:00Z',
+    },
+  ];
+  const openSessions = getSelectableSessionsForCourse({ courseId: 'c1', sessions, enrollments });
+  assert.equal(openSessions.length, 2);
+  assert.equal(openSessions[0].isFull, true);
+  assert.equal(openSessions[0].remainingSeats, 0);
+  assert.equal(openSessions[1].isFull, false);
+  assert.equal(openSessions[1].remainingSeats, 10);
+});
+
+test('evaluateVideoWatchProgress never marks completion at opening and respects threshold', () => {
+  assert.deepEqual(
+    evaluateVideoWatchProgress({ watchedSeconds: 0, durationSeconds: 600, minWatchPercent: 80 }),
+    { watchPercent: 0, meetsCompletionThreshold: false }
+  );
+  assert.deepEqual(
+    evaluateVideoWatchProgress({ watchedSeconds: 300, durationSeconds: 600, minWatchPercent: 80 }),
+    { watchPercent: 50, meetsCompletionThreshold: false }
+  );
+  assert.deepEqual(
+    evaluateVideoWatchProgress({ watchedSeconds: 480, durationSeconds: 600, minWatchPercent: 80 }),
+    { watchPercent: 80, meetsCompletionThreshold: true }
+  );
+});
+
+test('canUnlockModule blocks dependent chapter until prerequisite lessons are completed', () => {
+  const m1: CourseModule = { id: 'm1', courseId: 'c1', title: 'Bases', description: '', sortOrder: 1, isPublished: true };
+  const m2: CourseModule = {
+    id: 'm2',
+    courseId: 'c1',
+    title: 'Avancé',
+    description: '',
+    prerequisiteModuleId: 'm1',
+    sortOrder: 2,
+    isPublished: true,
+  };
+  const lessons: Lesson[] = [
+    {
+      id: 'l1',
+      moduleId: 'm1',
+      courseId: 'c1',
+      title: 'Leçon 1',
+      contentType: 'text',
+      textContent: 'A',
+      durationMinutes: 10,
+      sortOrder: 1,
+      isFreePreview: false,
+      isPublished: true,
+      resources: [],
+    },
+  ];
+  assert.equal(
+    canUnlockModule({ module: m2, allModules: [m1, m2], allLessons: lessons, progressRecords: [], studentId: 'stu1' }).unlocked,
+    false
+  );
+  const doneProgress: LessonProgress[] = [
+    {
+      id: 'lp1',
+      studentId: 'stu1',
+      lessonId: 'l1',
+      courseId: 'c1',
+      isCompleted: true,
+      lastPositionSeconds: 0,
+      timeSpentMinutes: 10,
+      personalNotes: '',
+      updatedAt: '2026-12-10T10:00:00Z',
+    },
+  ];
+  assert.equal(
+    canUnlockModule({ module: m2, allModules: [m1, m2], allLessons: lessons, progressRecords: doneProgress, studentId: 'stu1' }).unlocked,
+    true
+  );
+});
+
+test('canStudentAccessCourse honors learning_entitlements and computeStudentAttendanceRate summarizes attendance', () => {
+  const unpaidEnrollment: Enrollment = {
+    id: 'e1',
+    studentId: 'stu1',
+    courseId: 'c1',
+    status: 'Actif',
+    accessGranted: false,
+    paymentPlan: 'full',
+    totalDue: 22500,
+    totalPaid: 0,
+    discountAmount: 0,
+    scholarshipAmount: 0,
+    enrolledAt: '2026-12-09T09:00:00Z',
+  };
+  const revokedEntitlement: LearningEntitlement = {
+    id: 'ent1',
+    enrollmentId: 'e1',
+    studentId: 'stu1',
+    courseId: 'c1',
+    isActive: false,
+  };
+  assert.equal(canStudentAccessCourse(sampleStudent, unpaidEnrollment, sampleCourse, revokedEntitlement).allowed, false);
+  const activeEntitlement: LearningEntitlement = { ...revokedEntitlement, isActive: true };
+  assert.equal(canStudentAccessCourse(sampleStudent, unpaidEnrollment, sampleCourse, activeEntitlement).allowed, true);
+
+  const attendance: StudentAttendance[] = [
+    { id: 'a1', sessionId: 's1', courseId: 'c1', studentId: 'stu1', attendanceDate: '2027-01-15', status: 'present', updatedAt: '2027-01-15T18:00:00Z' },
+    { id: 'a2', sessionId: 's1', courseId: 'c1', studentId: 'stu1', attendanceDate: '2027-01-17', status: 'late', updatedAt: '2027-01-17T18:00:00Z' },
+    { id: 'a3', sessionId: 's1', courseId: 'c1', studentId: 'stu1', attendanceDate: '2027-01-19', status: 'absent', updatedAt: '2027-01-19T18:00:00Z' },
+    { id: 'a4', sessionId: 's1', courseId: 'c1', studentId: 'stu1', attendanceDate: '2027-01-21', status: 'excused', updatedAt: '2027-01-21T18:00:00Z' },
+  ];
+  const rate = computeStudentAttendanceRate(attendance);
+  assert.equal(rate.total, 4);
+  assert.equal(rate.presentCount, 1);
+  assert.equal(rate.lateCount, 1);
+  assert.equal(rate.absentCount, 1);
+  assert.equal(rate.excusedCount, 1);
+  assert.equal(rate.attendanceRate, 75);
+});
+
+test('gradeExamSubmission handles short_answer auto-grading and practical/case_study manual queue, and shuffleExamQuestions preserves set', () => {
+  const exam: Exam = {
+    id: 'ex9',
+    courseId: 'c1',
+    title: 'Examen Final',
+    description: 'Mixte',
+    durationMinutes: 45,
+    passingScore: 70,
+    maxAttempts: 1,
+    isPublished: true,
+    questions: [
+      {
+        id: 'q1',
+        examId: 'ex9',
+        questionType: 'short_answer',
+        prompt: 'Port HTTP par défaut ?',
+        options: [],
+        correctAnswers: ['80'],
+        points: 5,
+        sortOrder: 1,
+      },
+      {
+        id: 'q2',
+        examId: 'ex9',
+        questionType: 'practical',
+        prompt: 'Décrivez la procédure de sauvegarde.',
+        options: [],
+        correctAnswers: [],
+        points: 10,
+        sortOrder: 2,
+      },
+    ],
+  };
+
+  const shuffled = shuffleExamQuestions(exam.questions, 'seed-abc');
+  assert.equal(shuffled.length, 2);
+  assert.deepEqual(shuffled.map((q) => q.id).sort(), ['q1', 'q2']);
+
+  const graded = gradeExamSubmission(exam, { q1: ['80'], q2: ['Procédure détaillée'] });
+  assert.equal(graded.answers[0].pointsAwarded, 5);
+  assert.equal(graded.answers[0].isAutoGraded, true);
+  assert.equal(graded.answers[1].isAutoGraded, false);
+  assert.equal(graded.requiresManualReview, true);
+});
+
 
 

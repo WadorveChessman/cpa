@@ -1,13 +1,19 @@
 import type {
+  AttendanceStatus,
   Certificate,
   Course,
+  CourseModalityCode,
+  CourseModalityConfig,
   CourseModule,
+  CourseSession,
   CourseStatus,
   DiscountCode,
   Enrollment,
   Exam,
   ExamAnswerRecord,
   ExamAttempt,
+  ExamQuestion,
+  LearningEntitlement,
   Lesson,
   LessonProgress,
   OfflineAllowedActionType,
@@ -15,15 +21,32 @@ import type {
   RoleConfig,
   Scholarship,
   Student,
+  StudentAttendance,
   UserRole,
 } from '../types/cpa';
 
 export const COURSE_STATUS_LABELS: Record<CourseStatus, string> = {
   published: 'Publiée',
+  approved: 'Approuvée',
+  in_review: 'En révision',
   preparing: 'En préparation',
   draft: 'Brouillon',
   suspended: 'Suspendue',
   archived: 'Archivée',
+};
+
+export const MODALITY_LABELS: Record<CourseModalityCode, string> = {
+  online_video: 'En ligne — Vidéo',
+  online_text: 'En ligne — Texte & Documentation',
+  in_person: 'Présentiel sur campus',
+  hybrid: 'Hybride (En ligne + Présentiel)',
+};
+
+export const ATTENDANCE_LABELS: Record<AttendanceStatus, string> = {
+  present: 'Présent',
+  absent: 'Absent',
+  late: 'En retard',
+  excused: 'Excusé',
 };
 
 /**
@@ -77,6 +100,92 @@ export function validateCourseForPublishing(course: Partial<Course>): {
   return { valid: errors.length === 0, errors };
 }
 
+export function validateCourseWorkflowTransition(
+  fromStatus: CourseStatus,
+  toStatus: CourseStatus,
+  actorRole: UserRole
+): { allowed: boolean; reason?: string } {
+  if (fromStatus === toStatus) return { allowed: true };
+
+  if (actorRole === 'super_admin' || actorRole === 'admin') {
+    return { allowed: true };
+  }
+
+  if (actorRole === 'instructor') {
+    const instructorAllowedTargets: CourseStatus[] = ['draft', 'preparing', 'in_review'];
+    if (!instructorAllowedTargets.includes(toStatus)) {
+      return {
+        allowed: false,
+        reason: 'Seul le Super Administrateur peut approuver, publier, suspendre ou archiver officiellement une formation.',
+      };
+    }
+    return { allowed: true };
+  }
+
+  return { allowed: false, reason: 'Rôle non autorisé à modifier le statut d’une formation.' };
+}
+
+export function getDefaultModalityCodesForCourse(course: Course): CourseModalityCode[] {
+  if (course.modality === 'Présentiel') return ['in_person'];
+  if (course.modality === 'En ligne') return ['online_video', 'online_text'];
+  return ['hybrid', 'online_video', 'online_text', 'in_person'];
+}
+
+export function getEnabledCourseModalities(
+  course: Course | undefined,
+  modalities: CourseModalityConfig[]
+): CourseModalityConfig[] {
+  if (!course) return [];
+  const configured = modalities.filter((m) => m.courseId === course.id);
+  if (configured.length > 0) {
+    return configured.filter((m) => m.isEnabled);
+  }
+  return getDefaultModalityCodesForCourse(course).map((code) => ({
+    id: `default-${course.id}-${code}`,
+    courseId: course.id,
+    modalityCode: code,
+    isEnabled: true,
+    maxSeats: course.maxSeats,
+  }));
+}
+
+export function isModalitySelectableForCourse(
+  course: Course | undefined,
+  modalities: CourseModalityConfig[],
+  chosenCode: CourseModalityCode
+): boolean {
+  const enabled = getEnabledCourseModalities(course, modalities);
+  return enabled.some((m) => m.modalityCode === chosenCode);
+}
+
+export function getSelectableSessionsForCourse(params: {
+  courseId: string;
+  sessions: CourseSession[];
+  enrollments: Enrollment[];
+  chosenModality?: CourseModalityCode;
+}): Array<CourseSession & { enrolledCount: number; remainingSeats: number; isFull: boolean }> {
+  const { courseId, sessions, enrollments, chosenModality } = params;
+  return sessions
+    .filter(
+      (s) =>
+        s.courseId === courseId &&
+        ['planned', 'open', 'in_progress'].includes(s.status) &&
+        (!chosenModality || s.modalityCode === chosenModality || s.modalityCode === 'hybrid')
+    )
+    .map((session) => {
+      const enrolledCount = enrollments.filter(
+        (e) => e.sessionId === session.id && !['Suspendu', 'Archivé'].includes(e.status)
+      ).length;
+      const remainingSeats = Math.max(0, session.maxSeats - enrolledCount);
+      return {
+        ...session,
+        enrolledCount,
+        remainingSeats,
+        isFull: remainingSeats === 0,
+      };
+    });
+}
+
 /**
  * Vérifie si une formation accepte de nouvelles inscriptions
  */
@@ -89,6 +198,18 @@ export function canEnrollInCourse(course: Course | undefined): {
   }
   if (course.status === 'published') {
     return { allowed: true };
+  }
+  if (course.status === 'in_review') {
+    return {
+      allowed: false,
+      reason: 'Cette formation est en cours de révision académique par l’administration.',
+    };
+  }
+  if (course.status === 'approved') {
+    return {
+      allowed: false,
+      reason: 'Cette formation est approuvée et en attente de mise en ligne officielle.',
+    };
   }
   if (course.status === 'suspended') {
     return {
@@ -294,7 +415,8 @@ export function computeFinancialSummary(params: {
 export function canStudentAccessCourse(
   student: Student | undefined,
   enrollment: Enrollment | undefined,
-  course: Course | undefined
+  course: Course | undefined,
+  entitlement?: LearningEntitlement
 ): { allowed: boolean; reason: string } {
   if (!student || !course) {
     return { allowed: false, reason: 'Compte étudiant ou formation introuvable.' };
@@ -308,12 +430,19 @@ export function canStudentAccessCourse(
   if (enrollment.status === 'Suspendu' || enrollment.status === 'Archivé') {
     return { allowed: false, reason: 'Inscription suspendue par l’administration.' };
   }
+  if (entitlement && !entitlement.isActive && !enrollment.accessGranted) {
+    return {
+      allowed: false,
+      reason: 'Accès verrouillé : validation administrative ou règlement du paiement requis.',
+    };
+  }
   const effectiveDue = Math.max(
     0,
     enrollment.totalDue - enrollment.discountAmount - enrollment.scholarshipAmount
   );
   const isFree = effectiveDue === 0;
-  if (!enrollment.accessGranted && !isFree) {
+  const hasServerEntitlement = Boolean(entitlement?.isActive) || enrollment.accessGranted;
+  if (!hasServerEntitlement && !isFree) {
     return {
       allowed: false,
       reason: 'Accès verrouillé : validation administrative ou règlement du paiement requis.',
@@ -326,6 +455,80 @@ export function canStudentAccessCourse(
     };
   }
   return { allowed: true, reason: 'Accès autorisé.' };
+}
+
+/**
+ * Évalue la progression réelle de lecture vidéo sans jamais marquer 100% à la simple ouverture.
+ */
+export function evaluateVideoWatchProgress(params: {
+  watchedSeconds: number;
+  durationSeconds: number;
+  minWatchPercent?: number;
+}): { watchPercent: number; meetsCompletionThreshold: boolean } {
+  const { watchedSeconds, durationSeconds, minWatchPercent = 80 } = params;
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return { watchPercent: 0, meetsCompletionThreshold: false };
+  }
+  if (!Number.isFinite(watchedSeconds) || watchedSeconds <= 0) {
+    return { watchPercent: 0, meetsCompletionThreshold: false };
+  }
+  const clampedPercent = Math.min(100, Math.max(0, Math.round((watchedSeconds / durationSeconds) * 100)));
+  const threshold = Math.min(100, Math.max(10, minWatchPercent));
+  return {
+    watchPercent: clampedPercent,
+    meetsCompletionThreshold: clampedPercent >= threshold,
+  };
+}
+
+/**
+ * Vérifie si un chapitre est débloqué selon son éventuel prérequis.
+ */
+export function canUnlockModule(params: {
+  module: CourseModule;
+  allModules: CourseModule[];
+  allLessons: Lesson[];
+  progressRecords: LessonProgress[];
+  studentId: string;
+}): { unlocked: boolean; reason?: string } {
+  const { module, allModules, allLessons, progressRecords, studentId } = params;
+  if (!module.prerequisiteModuleId) return { unlocked: true };
+  const prereq = allModules.find((m) => m.id === module.prerequisiteModuleId);
+  if (!prereq) return { unlocked: true };
+
+  const prereqLessons = allLessons.filter((l) => l.moduleId === prereq.id && l.isPublished);
+  if (prereqLessons.length === 0) return { unlocked: true };
+
+  const completedSet = new Set(
+    progressRecords
+      .filter((p) => p.studentId === studentId && p.isCompleted)
+      .map((p) => p.lessonId)
+  );
+  const allDone = prereqLessons.every((l) => completedSet.has(l.id));
+  if (!allDone) {
+    return {
+      unlocked: false,
+      reason: `Terminez d’abord le chapitre prérequis : « ${prereq.title} ».`,
+    };
+  }
+  return { unlocked: true };
+}
+
+export function computeStudentAttendanceRate(records: StudentAttendance[]): {
+  total: number;
+  presentCount: number;
+  lateCount: number;
+  absentCount: number;
+  excusedCount: number;
+  attendanceRate: number;
+} {
+  const total = records.length;
+  const presentCount = records.filter((r) => r.status === 'present').length;
+  const lateCount = records.filter((r) => r.status === 'late').length;
+  const absentCount = records.filter((r) => r.status === 'absent').length;
+  const excusedCount = records.filter((r) => r.status === 'excused').length;
+  const attendanceRate =
+    total === 0 ? 100 : Math.round(((presentCount + lateCount + excusedCount) / total) * 100);
+  return { total, presentCount, lateCount, absentCount, excusedCount, attendanceRate };
 }
 
 /**
@@ -408,9 +611,29 @@ export function computeCourseProgress(params: {
   };
 }
 
+export function shuffleExamQuestions(questions: ExamQuestion[], seed?: string): ExamQuestion[] {
+  const copy = [...questions];
+  let state = 1337;
+  if (seed) {
+    for (let i = 0; i < seed.length; i += 1) {
+      state = (state * 31 + seed.charCodeAt(i)) >>> 0;
+    }
+  }
+  const nextRand = () => {
+    if (!seed) return Math.random();
+    state = (1664525 * state + 1013904223) >>> 0;
+    return state / 4294967296;
+  };
+  for (let i = copy.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(nextRand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 /**
- * Correction automatique des questions objectives (QCM, choix multiples, vrai/faux)
- * et mise en file de correction manuelle si des questions ouvertes existent.
+ * Correction automatique des questions objectives (QCM, choix multiples, vrai/faux, réponse courte normée)
+ * et mise en file de correction manuelle si des questions ouvertes/pratiques/cas existent.
  */
 export function gradeExamSubmission(
   exam: Exam,
@@ -432,13 +655,34 @@ export function gradeExamSubmission(
     scoreMax += q.points;
     const response = (submittedResponses[q.id] ?? []).map((v) => v.trim());
 
-    if (q.questionType === 'open_text') {
+    const isAlwaysManual =
+      q.questionType === 'open_text' ||
+      q.questionType === 'practical' ||
+      q.questionType === 'case_study' ||
+      (q.questionType === 'short_answer' && q.correctAnswers.length === 0);
+
+    if (isAlwaysManual) {
       requiresManualReview = true;
       answers.push({
         questionId: q.id,
         response,
         pointsAwarded: 0,
         isAutoGraded: false,
+      });
+      continue;
+    }
+
+    if (q.questionType === 'short_answer') {
+      const normalizedResponse = (response[0] ?? '').toLowerCase().replace(/\s+/g, ' ').trim();
+      const accepted = q.correctAnswers.map((a) => a.toLowerCase().replace(/\s+/g, ' ').trim());
+      const isMatch = normalizedResponse.length > 0 && accepted.includes(normalizedResponse);
+      const pointsAwarded = isMatch ? q.points : 0;
+      scoreObtained += pointsAwarded;
+      answers.push({
+        questionId: q.id,
+        response,
+        pointsAwarded,
+        isAutoGraded: true,
       });
       continue;
     }
@@ -634,13 +878,14 @@ export function computeSuperAdminMetrics(params: {
     suspendedStudents: students.filter((s) => s.status === 'Suspendu').length,
     totalCourses: courses.length,
     publishedCourses: courses.filter((c) => c.status === 'published').length,
-    draftCourses: courses.filter((c) => c.status === 'draft' || c.status === 'preparing').length,
+    draftCourses: courses.filter((c) => ['draft', 'preparing', 'in_review', 'approved'].includes(c.status)).length,
+    inReviewCourses: courses.filter((c) => c.status === 'in_review').length,
     suspendedCourses: courses.filter((c) => c.status === 'suspended').length,
     totalInstructors: instructorsCount,
     pendingEnrollments: pEnrollments.filter((e) =>
       ['Nouveau', 'En attente de validation', 'En attente de paiement'].includes(e.status)
     ).length,
-    pendingPayments: pPayments.filter((p) => p.status === 'En attente').length,
+    pendingPayments: pPayments.filter((p) => ['En attente', 'En vérification'].includes(p.status)).length,
     revenueCollected,
     expectedRevenue,
     receivables,

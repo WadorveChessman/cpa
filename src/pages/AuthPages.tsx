@@ -1,9 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
-import { canEnrollInCourse, computeFinancialSummary, formatMoney } from '../lib/domainRules';
+import {
+  MODALITY_LABELS,
+  canEnrollInCourse,
+  computeFinancialSummary,
+  formatMoney,
+  getEnabledCourseModalities,
+  getSelectableSessionsForCourse,
+} from '../lib/domainRules';
+import { uploadAssetToBucket } from '../lib/storageService';
 import { CpaLogoMark, CpaOfficialCoordinates } from '../components/DesignSystem';
-import type { PaymentMethodCode } from '../types/cpa';
+import type { CourseModalityCode, PaymentMethodCode } from '../types/cpa';
 
 export const LoginPage: React.FC<{ onNavigate: (path: string) => void }> = ({ onNavigate }) => {
   const {
@@ -285,6 +293,8 @@ export const RegisterPage: React.FC<{
   const [country, setCountry] = useState('Haïti');
   const [educationLevel, setEducationLevel] = useState('Baccalauréat / Secondaire');
   const [courseId, setCourseId] = useState(initialCourseId || publishedCourses[0]?.id || '');
+  const [chosenModality, setChosenModality] = useState<CourseModalityCode | ''>('');
+  const [sessionId, setSessionId] = useState<string>('');
   const [paymentPlan, setPaymentPlan] = useState<'full' | 'installments'>('full');
   const [discountCode, setDiscountCode] = useState('');
   const [declarePaymentNow, setDeclarePaymentNow] = useState(false);
@@ -294,6 +304,7 @@ export const RegisterPage: React.FC<{
   const [paymentAmount, setPaymentAmount] = useState<number>(0);
   const [transactionRef, setTransactionRef] = useState('');
   const [supportingDocName, setSupportingDocName] = useState('');
+  const [uploadingDoc, setUploadingDoc] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -314,18 +325,71 @@ export const RegisterPage: React.FC<{
   }, [initialCourseId, publishedCourses, courseId]);
 
   const selectedCourse = publishedCourses.find((c) => c.id === courseId);
+  const enabledModalities = useMemo(
+    () => getEnabledCourseModalities(selectedCourse, db.courseModalities),
+    [selectedCourse, db.courseModalities]
+  );
+
+  useEffect(() => {
+    if (enabledModalities.length === 0) {
+      setChosenModality('');
+      return;
+    }
+    if (!chosenModality || !enabledModalities.some((m) => m.modalityCode === chosenModality)) {
+      const urlMod =
+        typeof window !== 'undefined'
+          ? (new URLSearchParams(window.location.search).get('modality') as CourseModalityCode | null)
+          : null;
+      const matched = urlMod && enabledModalities.find((m) => m.modalityCode === urlMod);
+      setChosenModality(matched ? matched.modalityCode : enabledModalities[0].modalityCode);
+    }
+  }, [enabledModalities, chosenModality]);
+
+  const selectableSessions = useMemo(
+    () =>
+      selectedCourse
+        ? getSelectableSessionsForCourse({
+            courseId: selectedCourse.id,
+            sessions: db.courseSessions,
+            enrollments: db.enrollments,
+            chosenModality: chosenModality || undefined,
+          })
+        : [],
+    [selectedCourse, db.courseSessions, db.enrollments, chosenModality]
+  );
+
+  useEffect(() => {
+    if (selectableSessions.length === 0) {
+      setSessionId('');
+      return;
+    }
+    if (!sessionId || !selectableSessions.some((s) => s.id === sessionId && !s.isFull)) {
+      const urlSess =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('session') : null;
+      const fromUrl = urlSess ? selectableSessions.find((s) => s.id === urlSess && !s.isFull) : undefined;
+      const firstOpen = fromUrl || selectableSessions.find((s) => !s.isFull);
+      setSessionId(firstOpen?.id || '');
+    }
+  }, [selectableSessions, sessionId]);
+
   const activeDiscount = discountCode
     ? db.discounts.find((d) => d.code.toUpperCase() === discountCode.trim().toUpperCase() && d.isActive)
     : undefined;
 
+  const activeModalityConfig = enabledModalities.find((m) => m.modalityCode === chosenModality);
+
   const summary = useMemo(() => {
     if (!selectedCourse) return null;
+    const courseForPrice =
+      typeof activeModalityConfig?.customPrice === 'number'
+        ? { ...selectedCourse, priceNormal: activeModalityConfig.customPrice, pricePromo: undefined }
+        : selectedCourse;
     return computeFinancialSummary({
-      course: selectedCourse,
+      course: courseForPrice,
       discount: activeDiscount,
       paidAmount: 0,
     });
-  }, [selectedCourse, activeDiscount]);
+  }, [selectedCourse, activeModalityConfig, activeDiscount]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -345,6 +409,10 @@ export const RegisterPage: React.FC<{
     const enrollCheck = canEnrollInCourse(selectedCourse);
     if (!enrollCheck.allowed) {
       setError(enrollCheck.reason ?? 'Cette formation n’accepte pas d’inscriptions.');
+      return;
+    }
+    if (enabledModalities.length > 0 && !chosenModality) {
+      setError('Veuillez sélectionner une modalité d’apprentissage active.');
       return;
     }
 
@@ -368,6 +436,8 @@ export const RegisterPage: React.FC<{
       paymentAmount: declarePaymentNow ? paymentAmount : undefined,
       transactionRef: declarePaymentNow ? transactionRef : undefined,
       supportingDocName: supportingDocName || undefined,
+      chosenModality: chosenModality || undefined,
+      sessionId: sessionId || undefined,
     });
     setSubmitting(false);
 
@@ -412,7 +482,7 @@ export const RegisterPage: React.FC<{
       <div className="mb-8">
         <h1 className="font-display text-3xl font-bold text-slate-900">Inscription étudiant</h1>
         <p className="text-sm text-slate-600 mt-1">
-          Créez votre dossier personnel, générez votre matricule unique et sélectionnez votre formation.
+          Créez votre dossier personnel, générez votre matricule unique et sélectionnez votre modalité de formation.
         </p>
       </div>
 
@@ -483,7 +553,7 @@ export const RegisterPage: React.FC<{
           </div>
 
           <div className="pt-4 border-t border-slate-200 space-y-4">
-            <h2 className="font-display text-base font-bold text-slate-900">Choix de formation &amp; Paiement</h2>
+            <h2 className="font-display text-base font-bold text-slate-900">Choix de formation, Modalité &amp; Paiement</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
                 <label htmlFor="reg-course" className="block text-xs font-medium text-slate-700 mb-1">Formation souhaitée *</label>
@@ -495,7 +565,11 @@ export const RegisterPage: React.FC<{
                   <select
                     id="reg-course"
                     value={courseId}
-                    onChange={(e) => setCourseId(e.target.value)}
+                    onChange={(e) => {
+                      setCourseId(e.target.value);
+                      setChosenModality('');
+                      setSessionId('');
+                    }}
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
                   >
                     {publishedCourses.map((c) => (
@@ -506,6 +580,53 @@ export const RegisterPage: React.FC<{
                   </select>
                 )}
               </div>
+
+              {enabledModalities.length > 0 && (
+                <div>
+                  <label htmlFor="reg-modality" className="block text-xs font-medium text-slate-700 mb-1">
+                    Modalité d’apprentissage *
+                  </label>
+                  <select
+                    id="reg-modality"
+                    value={chosenModality}
+                    onChange={(e) => {
+                      setChosenModality(e.target.value as CourseModalityCode);
+                      setSessionId('');
+                    }}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {enabledModalities.map((m) => (
+                      <option key={m.id} value={m.modalityCode}>
+                        {MODALITY_LABELS[m.modalityCode]}
+                        {typeof m.customPrice === 'number' && selectedCourse
+                          ? ` (${formatMoney(m.customPrice, selectedCourse.currency)})`
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {selectableSessions.length > 0 && (
+                <div>
+                  <label htmlFor="reg-session" className="block text-xs font-medium text-slate-700 mb-1">
+                    Cohorte / Session
+                  </label>
+                  <select
+                    id="reg-session"
+                    value={sessionId}
+                    onChange={(e) => setSessionId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {selectableSessions.map((sess) => (
+                      <option key={sess.id} value={sess.id} disabled={sess.isFull}>
+                        {sess.title} · {sess.startDate} ({sess.isFull ? 'Complet' : `${sess.remainingSeats} places`})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
                 <label htmlFor="reg-plan" className="block text-xs font-medium text-slate-700 mb-1">Modalité financière</label>
                 <select id="reg-plan" value={paymentPlan} onChange={(e) => setPaymentPlan(e.target.value as 'full' | 'installments')} className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white">
@@ -530,9 +651,21 @@ export const RegisterPage: React.FC<{
                 <input
                   id="reg-doc"
                   type="file"
-                  onChange={(e) => setSupportingDocName(e.target.files?.[0]?.name ?? '')}
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    setUploadingDoc(true);
+                    const up = await uploadAssetToBucket({
+                      bucket: 'student-documents',
+                      file,
+                      folder: 'registrations',
+                    });
+                    setUploadingDoc(false);
+                    setSupportingDocName(up.ok && up.storagePath ? up.storagePath : file.name);
+                  }}
                   className="w-full text-xs text-slate-600"
                 />
+                {uploadingDoc && <p className="text-[11px] text-blue-700 mt-1">Téléversement sécurisé...</p>}
               </div>
             </div>
 
@@ -604,7 +737,7 @@ export const RegisterPage: React.FC<{
 
             <button
               type="submit"
-              disabled={submitting || publishedCourses.length === 0}
+              disabled={submitting || uploadingDoc || publishedCourses.length === 0}
               className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
             >
               {submitting ? 'Enregistrement en cours...' : 'Valider mon inscription et générer mon matricule'}

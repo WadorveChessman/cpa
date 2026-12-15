@@ -10,11 +10,14 @@ import {
 import { useCpa } from '../lib/cpaStore';
 import {
   COURSE_STATUS_LABELS,
+  MODALITY_LABELS,
   canEnrollInCourse,
   formatMoney,
   getEffectiveCoursePrice,
+  getEnabledCourseModalities,
+  getSelectableSessionsForCourse,
 } from '../lib/domainRules';
-import type { Course } from '../types/cpa';
+import type { Course, CourseModalityCode } from '../types/cpa';
 import { SafeCourseImage } from '../components/DesignSystem';
 
 export const CatalogPage: React.FC<{
@@ -508,6 +511,33 @@ export const CourseDetailPage: React.FC<{
   const [enrollMessage, setEnrollMessage] = useState<string | null>(null);
 
   const course = db.courses.find((c) => c.slug === slug);
+  const enabledModalities = useMemo(
+    () => getEnabledCourseModalities(course, db.courseModalities),
+    [course, db.courseModalities]
+  );
+  const [selectedModality, setSelectedModality] = useState<CourseModalityCode | ''>('');
+  const activeModalityCode =
+    (selectedModality && enabledModalities.some((m) => m.modalityCode === selectedModality)
+      ? selectedModality
+      : enabledModalities[0]?.modalityCode) || undefined;
+
+  const selectableSessions = useMemo(
+    () =>
+      course
+        ? getSelectableSessionsForCourse({
+            courseId: course.id,
+            sessions: db.courseSessions,
+            enrollments: db.enrollments,
+            chosenModality: activeModalityCode,
+          })
+        : [],
+    [course, db.courseSessions, db.enrollments, activeModalityCode]
+  );
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
+  const activeSession =
+    selectableSessions.find((s) => s.id === selectedSessionId && !s.isFull) ||
+    selectableSessions.find((s) => !s.isFull);
+
   if (!course) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center space-y-4">
@@ -533,6 +563,11 @@ export const CourseDetailPage: React.FC<{
   const enrolledCount = db.enrollments.filter((e) => e.courseId === course.id).length;
   const remainingSeats = Math.max(0, course.maxSeats - enrolledCount);
   const pricing = getEffectiveCoursePrice(course);
+  const activeModalityConfig = enabledModalities.find((m) => m.modalityCode === activeModalityCode);
+  const displayedBasePrice =
+    typeof activeModalityConfig?.customPrice === 'number'
+      ? activeModalityConfig.customPrice
+      : pricing.basePrice;
   const similarCourses = db.courses
     .filter((c) => c.status === 'published' && c.id !== course.id && c.categoryId === course.categoryId)
     .slice(0, 3);
@@ -554,11 +589,23 @@ export const CourseDetailPage: React.FC<{
       setEnrollMessage(enrollCheck.reason ?? 'Inscriptions fermées pour cette formation.');
       return;
     }
-    if (!currentStudent) {
-      onNavigate(`/inscription?course=${encodeURIComponent(course.id)}`);
+    if (enabledModalities.length === 0) {
+      setEnrollMessage('Aucune modalité active n’est ouverte pour cette formation.');
       return;
     }
-    const res = await enrollExistingStudent({ courseId: course.id, paymentPlan: 'full' });
+    if (!currentStudent) {
+      const qs = new URLSearchParams({ course: course.id });
+      if (activeModalityCode) qs.set('modality', activeModalityCode);
+      if (activeSession?.id) qs.set('session', activeSession.id);
+      onNavigate(`/inscription?${qs.toString()}`);
+      return;
+    }
+    const res = await enrollExistingStudent({
+      courseId: course.id,
+      paymentPlan: 'full',
+      chosenModality: activeModalityCode,
+      sessionId: activeSession?.id,
+    });
     if (res.ok) {
       setEnrollMessage('Inscription ajoutée à votre espace étudiant. Finalisez le paiement depuis votre tableau de bord.');
     } else {
@@ -694,16 +741,16 @@ export const CourseDetailPage: React.FC<{
           </div>
         </div>
 
-        {/* Colonne latérale d'inscription & tarifs */}
+        {/* Colonne latérale d'inscription, modalités, sessions & tarifs */}
         <aside className="lg:col-span-4 space-y-6">
           <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-5 sticky top-24">
             <div>
               <p className="text-xs text-slate-500">Frais de formation</p>
               <div className="flex items-baseline gap-2 mt-1">
                 <span className="font-mono text-3xl font-bold text-slate-900 tabular-nums">
-                  {formatMoney(pricing.basePrice, course.currency)}
+                  {formatMoney(displayedBasePrice, course.currency)}
                 </span>
-                {pricing.isPromoActive && (
+                {pricing.isPromoActive && typeof activeModalityConfig?.customPrice !== 'number' && (
                   <span className="font-mono text-sm text-slate-400 line-through tabular-nums">
                     {formatMoney(course.priceNormal, course.currency)}
                   </span>
@@ -713,6 +760,64 @@ export const CourseDetailPage: React.FC<{
                 Frais d’inscription : <span className="font-mono font-semibold">{formatMoney(course.registrationFee, course.currency)}</span>
               </p>
             </div>
+
+            {enabledModalities.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-slate-100">
+                <p className="text-xs font-semibold text-slate-800">Modalité d’apprentissage</p>
+                <div className="space-y-1.5">
+                  {enabledModalities.map((mod) => {
+                    const selected = activeModalityCode === mod.modalityCode;
+                    return (
+                      <button
+                        key={mod.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedModality(mod.modalityCode);
+                          setSelectedSessionId('');
+                        }}
+                        className={`w-full rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                          selected
+                            ? 'border-blue-700 bg-blue-50 text-blue-900 font-semibold'
+                            : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span>{MODALITY_LABELS[mod.modalityCode]}</span>
+                          {typeof mod.customPrice === 'number' && (
+                            <span className="font-mono tabular-nums">{formatMoney(mod.customPrice, course.currency)}</span>
+                          )}
+                        </div>
+                        {mod.scheduleSummary && (
+                          <p className="text-[11px] font-normal text-slate-500 mt-0.5">{mod.scheduleSummary}</p>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {selectableSessions.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-slate-100">
+                <label className="block text-xs font-semibold text-slate-800">Cohorte / Session disponible</label>
+                <select
+                  value={activeSession?.id || ''}
+                  onChange={(e) => setSelectedSessionId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs"
+                >
+                  {selectableSessions.map((sess) => (
+                    <option key={sess.id} value={sess.id} disabled={sess.isFull}>
+                      {sess.title} ({sess.startDate}) · {sess.isFull ? 'Complet' : `${sess.remainingSeats} place(s)`}
+                    </option>
+                  ))}
+                </select>
+                {activeSession && (
+                  <p className="text-[11px] text-slate-500">
+                    {activeSession.scheduleText} · {activeSession.campusLocation}
+                  </p>
+                )}
+              </div>
+            )}
 
             <dl className="divide-y divide-slate-100 text-sm">
               <div className="py-2.5 flex justify-between">
@@ -743,7 +848,7 @@ export const CourseDetailPage: React.FC<{
 
             <button
               type="button"
-              disabled={!existingEnrollment && !enrollCheck.allowed}
+              disabled={!existingEnrollment && (!enrollCheck.allowed || enabledModalities.length === 0)}
               onClick={handleDirectEnroll}
               className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:bg-slate-400 disabled:cursor-not-allowed transition-colors"
             >

@@ -4,7 +4,15 @@ export type CurrencyCode = 'HTG' | 'USD' | 'EUR';
 
 export type CourseLevel = 'Débutant' | 'Intermédiaire' | 'Avancé' | 'Tous niveaux';
 export type CourseModality = 'Présentiel' | 'En ligne' | 'Hybride';
-export type CourseStatus = 'draft' | 'preparing' | 'published' | 'suspended' | 'archived';
+export type CourseModalityCode = 'online_video' | 'online_text' | 'in_person' | 'hybrid';
+export type CourseStatus =
+  | 'draft'
+  | 'preparing'
+  | 'in_review'
+  | 'approved'
+  | 'published'
+  | 'suspended'
+  | 'archived';
 
 export type StudentStatus =
   | 'Nouveau'
@@ -18,6 +26,7 @@ export type StudentStatus =
 
 export type PaymentStatus =
   | 'En attente'
+  | 'En vérification'
   | 'Validé'
   | 'Refusé'
   | 'Annulé'
@@ -33,9 +42,24 @@ export type LessonContentType =
   | 'text'
   | 'exercise'
   | 'quiz'
-  | 'assignment';
+  | 'assignment'
+  | 'document'
+  | 'interactive'
+  | 'case_study';
 
-export type QuestionType = 'single_choice' | 'multiple_choice' | 'true_false' | 'open_text';
+export type VideoProvider = 'youtube' | 'vimeo' | 'storage' | 'external';
+export type MediaAssetType = 'video' | 'image' | 'document' | 'audio' | 'subtitle' | 'other';
+export type AttendanceStatus = 'present' | 'absent' | 'late' | 'excused';
+export type SessionStatus = 'planned' | 'open' | 'in_progress' | 'completed' | 'cancelled';
+
+export type QuestionType =
+  | 'single_choice'
+  | 'multiple_choice'
+  | 'true_false'
+  | 'open_text'
+  | 'short_answer'
+  | 'practical'
+  | 'case_study';
 
 export interface PermissionDef {
   code: string;
@@ -98,10 +122,30 @@ export interface Instructor {
 export interface LessonResource {
   id: string;
   title: string;
-  fileType: 'pdf' | 'slides' | 'image' | 'archive' | 'link';
+  fileType: 'pdf' | 'slides' | 'image' | 'archive' | 'link' | 'doc' | 'ppt' | 'video' | 'audio';
   fileUrl: string;
+  storagePath?: string;
+  mimeType?: string;
   fileSizeKb?: number;
   isDownloadable: boolean;
+}
+
+export interface InteractiveLessonExercise {
+  instructions?: string;
+  questions?: {
+    id: string;
+    prompt: string;
+    options: string[];
+    correctAnswer: string;
+    explanation?: string;
+  }[];
+  checklistSteps?: string[];
+  caseBrief?: string;
+}
+
+export interface LessonVideoSource {
+  label: string;
+  url: string;
 }
 
 export interface Lesson {
@@ -109,13 +153,24 @@ export interface Lesson {
   moduleId: string;
   courseId: string;
   title: string;
+  description?: string;
   contentType: LessonContentType;
   videoUrl?: string;
+  videoProvider?: VideoProvider;
+  videoStoragePath?: string;
+  videoSources?: LessonVideoSource[];
+  captionsUrl?: string;
+  thumbnailUrl?: string;
+  transcript?: string;
+  minWatchPercent?: number;
   textContent: string;
+  htmlContent?: string;
+  interactiveData?: InteractiveLessonExercise;
   durationMinutes: number;
   sortOrder: number;
   isFreePreview: boolean;
   isPublished: boolean;
+  status?: 'draft' | 'published';
   resources: LessonResource[];
 }
 
@@ -124,6 +179,11 @@ export interface CourseModule {
   courseId: string;
   title: string;
   description: string;
+  objectives?: string[];
+  coverImageUrl?: string;
+  estimatedMinutes?: number;
+  prerequisiteModuleId?: string;
+  completionRule?: 'all_lessons' | 'exam_passed' | 'manual';
   sortOrder: number;
   isPublished: boolean;
 }
@@ -158,11 +218,64 @@ export interface Course {
   certificateAvailable: boolean;
   passingScore: number;
   status: CourseStatus;
+  reviewFeedback?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  submittedForReviewAt?: string;
+  createdBy?: string;
   isFeatured: boolean;
   isRecommended: boolean;
   isDemo?: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CourseModalityConfig {
+  id: string;
+  courseId: string;
+  modalityCode: CourseModalityCode;
+  isEnabled: boolean;
+  customPrice?: number;
+  maxSeats?: number;
+  scheduleSummary?: string;
+  venueDetails?: string;
+  notes?: string;
+}
+
+export interface CourseSession {
+  id: string;
+  courseId: string;
+  title: string;
+  code: string;
+  modalityCode: CourseModalityCode;
+  startDate: string;
+  endDate?: string;
+  scheduleText: string;
+  campusLocation: string;
+  roomName?: string;
+  maxSeats: number;
+  instructorId?: string;
+  status: SessionStatus;
+  notes?: string;
+}
+
+export interface InstructorSessionAssignment {
+  id: string;
+  instructorId: string;
+  sessionId: string;
+  roleLabel: string;
+  assignedAt: string;
+}
+
+export interface InstructorAssignmentLog {
+  id: string;
+  instructorId: string;
+  courseId?: string;
+  sessionId?: string;
+  action: 'assigned' | 'unassigned' | 'lead_changed';
+  actedByEmail?: string;
+  notes?: string;
+  createdAt: string;
 }
 
 export interface Student {
@@ -208,6 +321,8 @@ export interface Enrollment {
   id: string;
   studentId: string;
   courseId: string;
+  chosenModality?: CourseModalityCode;
+  sessionId?: string;
   status: StudentStatus;
   accessGranted: boolean;
   paymentPlan: 'full' | 'installments' | 'scholarship';
@@ -223,6 +338,69 @@ export interface Enrollment {
   validatedBy?: string;
   validatedAt?: string;
   enrolledAt: string;
+}
+
+export interface InstallmentRecord {
+  id: string;
+  enrollmentId: string;
+  installmentNumber: number;
+  amountDue: number;
+  amountPaid: number;
+  dueDate: string;
+  status: 'pending' | 'paid' | 'overdue' | 'waived';
+}
+
+export interface LearningEntitlement {
+  id: string;
+  enrollmentId: string;
+  studentId: string;
+  courseId: string;
+  sessionId?: string;
+  modalityCode?: CourseModalityCode;
+  isActive: boolean;
+  grantedReason?: string;
+  grantedAt?: string;
+  revokedAt?: string;
+}
+
+export interface StudentAttendance {
+  id: string;
+  sessionId: string;
+  courseId: string;
+  studentId: string;
+  attendanceDate: string;
+  status: AttendanceStatus;
+  notes?: string;
+  recordedBy?: string;
+  updatedAt: string;
+}
+
+export interface MediaAsset {
+  id: string;
+  ownerProfileId?: string;
+  courseId?: string;
+  bucketName: string;
+  storagePath: string;
+  publicUrl?: string;
+  title: string;
+  assetType: MediaAssetType;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  durationSeconds?: number;
+  createdAt: string;
+}
+
+export interface AnnouncementItem {
+  id: string;
+  title: string;
+  content: string;
+  targetAudience: 'all' | 'students' | 'instructors' | 'course' | 'session';
+  courseId?: string;
+  sessionId?: string;
+  expiresAt?: string;
+  createdBy?: string;
+  isPublished: boolean;
+  createdAt: string;
 }
 
 export interface PaymentMethodConfig {
@@ -288,6 +466,8 @@ export interface LessonProgress {
   courseId: string;
   isCompleted: boolean;
   lastPositionSeconds: number;
+  watchPercent?: number;
+  videoDurationSeconds?: number;
   timeSpentMinutes: number;
   personalNotes: string;
   completedAt?: string;
@@ -301,6 +481,7 @@ export interface ExamQuestion {
   prompt: string;
   options: string[];
   correctAnswers: string[];
+  explanation?: string;
   points: number;
   sortOrder: number;
 }
@@ -314,6 +495,11 @@ export interface Exam {
   durationMinutes: number;
   passingScore: number;
   maxAttempts: number;
+  availableFrom?: string;
+  availableUntil?: string;
+  shuffleQuestions?: boolean;
+  gradingMode?: 'auto' | 'manual' | 'mixed';
+  resultsPublished?: boolean;
   isPublished: boolean;
   questions: ExamQuestion[];
 }
@@ -523,11 +709,19 @@ export interface CpaDatabaseState {
   categories: Category[];
   instructors: Instructor[];
   courses: Course[];
+  courseModalities: CourseModalityConfig[];
+  courseSessions: CourseSession[];
+  instructorSessions: InstructorSessionAssignment[];
+  instructorAssignmentLogs: InstructorAssignmentLog[];
   priceHistory: CoursePriceHistory[];
   modules: CourseModule[];
   lessons: Lesson[];
   students: Student[];
   enrollments: Enrollment[];
+  installments: InstallmentRecord[];
+  learningEntitlements: LearningEntitlement[];
+  studentAttendance: StudentAttendance[];
+  mediaAssets: MediaAsset[];
   paymentMethods: PaymentMethodConfig[];
   payments: Payment[];
   discounts: DiscountCode[];
@@ -538,6 +732,7 @@ export interface CpaDatabaseState {
   certificates: Certificate[];
   notifications: PlatformNotification[];
   notificationTemplates: NotificationTemplate[];
+  announcements: AnnouncementItem[];
   testimonials: Testimonial[];
   news: NewsItem[];
   faqs: FaqItem[];

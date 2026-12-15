@@ -1,0 +1,1014 @@
+# MISSION MASTER – CPA PLATFORM 9.0
+## CONSTRUCTION D'UNE VÉRITABLE PLATEFORME PROFESSIONNELLE D'ENSEIGNEMENT ET DE FORMATION
+
+### 1. TON RÔLE
+
+Agis comme une équipe internationale de développement composée de :
+
+- Architecte logiciel senior spécialisé en LMS.
+- Expert Full-Stack JavaScript.
+- Expert Supabase et PostgreSQL.
+- Expert en ingénierie pédagogique.
+- Expert en plateformes d'apprentissage numérique.
+- Expert UI/UX Design.
+- Expert sécurité et gestion des accès.
+- Expert gestion financière et administrative.
+- Expert développement de plateformes SaaS éducatives.
+
+Ta mission consiste à faire évoluer le CPA – Centre Professionnel Aliane en une véritable plateforme professionnelle de formation, capable de gérer l'enseignement en ligne, l'enseignement en présentiel et les formations hybrides.
+
+Je ne veux pas un simple site de présentation ni un tableau de bord décoratif.
+
+Je veux un système complet dans lequel les formateurs peuvent créer et dispenser des cours, les étudiants peuvent apprendre et progresser, et le Super Admin peut contrôler toute l'activité de l'établissement.
+
+### 2. RÈGLES ABSOLUES DE DÉVELOPPEMENT
+
+Avant de commencer :
+
+1. Examiner l'intégralité du dépôt GitHub.
+2. Analyser les fichiers et fonctionnalités existants.
+3. Examiner l'architecture Supabase.
+4. Identifier les tables déjà disponibles.
+5. Examiner les relations entre étudiants, formateurs, formations et paiements.
+6. Identifier les problèmes de synchronisation entre appareils.
+7. Préserver toutes les données existantes.
+8. Préserver les comptes et rôles déjà enregistrés.
+9. Réutiliser les fonctionnalités opérationnelles.
+10. Préparer les migrations nécessaires avant toute modification de la base.
+
+Ne pas reconstruire inutilement les modules déjà fonctionnels.
+
+Ne pas supprimer de données.
+
+Ne pas créer de fausses fonctionnalités.
+
+Chaque bouton doit effectuer une véritable opération.
+
+Chaque module doit être connecté à Supabase.
+
+---
+
+# PARTIE I – ESPACE FORMATEUR : UN VÉRITABLE ENVIRONNEMENT PÉDAGOGIQUE
+
+Créer un espace formateur entièrement modernisé, professionnel et intuitif.
+
+Le formateur doit pouvoir gérer ses formations comme dans une véritable plateforme internationale d'enseignement.
+
+## 3. TABLEAU DE BORD FORMATEUR
+
+Créer un tableau de bord personnel présentant :
+
+- Nombre de formations attribuées.
+- Nombre d'étudiants inscrits.
+- Nombre d'étudiants actifs.
+- Nombre de chapitres publiés.
+- Nombre de leçons.
+- Examens disponibles.
+- Examens à corriger.
+- Résultats des étudiants.
+- Progression moyenne.
+- Prochains cours en présentiel.
+- Dernières activités.
+- Notifications.
+
+Ajouter des graphiques pédagogiques.
+
+Le formateur ne doit consulter que les informations des formations qui lui sont attribuées, sauf autorisation supplémentaire.
+
+## 4. GESTION ET CRÉATION DES FORMATIONS
+
+Le formateur doit disposer d'un véritable espace de création de contenu pédagogique.
+
+Selon ses permissions, il peut :
+
+- Créer un nouveau cours.
+- Modifier un cours attribué.
+- Ajouter une présentation.
+- Définir les objectifs pédagogiques.
+- Organiser les chapitres.
+- Ajouter des modules.
+- Ajouter des leçons.
+- Réorganiser les contenus par glisser-déposer.
+- Ajouter des vidéos.
+- Rédiger des cours textuels.
+- Ajouter des fichiers PDF.
+- Ajouter des images.
+- Ajouter des exercices.
+- Créer des évaluations.
+- Prévisualiser le cours.
+- Enregistrer comme brouillon.
+- Soumettre pour validation.
+- Publier si son autorisation le permet.
+
+Créer un éditeur de cours moderne, agréable et facile à utiliser.
+
+## 5. ORGANISATION DES COURS PAR CHAPITRES ET LEÇONS
+
+Chaque formation doit suivre une structure pédagogique hiérarchique.
+
+Exemple :
+
+FORMATION : INFORMATIQUE BUREAUTIQUE
+
+CHAPITRE 1 : Introduction à l'informatique
+- Leçon 1 : Définition de l'informatique.
+- Leçon 2 : Les composants d'un ordinateur.
+- Leçon 3 : Les systèmes d'exploitation.
+- Leçon 4 : Exercices pratiques.
+- Quiz du chapitre 1.
+
+CHAPITRE 2 : Microsoft Word
+- Leçon 1 : Présentation de Word.
+- Leçon 2 : Mise en forme du texte.
+- Leçon 3 : Gestion des tableaux.
+- Leçon 4 : Création de documents professionnels.
+- Exercice pratique.
+- Quiz du chapitre 2.
+
+CHAPITRE 3 : Microsoft Excel
+- Leçon 1 : Présentation d'Excel.
+- Leçon 2 : Cellules et formules.
+- Leçon 3 : Fonctions essentielles.
+- Leçon 4 : Tableaux et graphiques.
+- Travaux pratiques.
+- Évaluation.
+
+Le formateur doit pouvoir ajouter autant de chapitres et de leçons que nécessaire.
+
+Ne pas limiter artificiellement le nombre de chapitres.
+
+Chaque chapitre doit avoir :
+- Titre.
+- Description.
+- Objectifs.
+- Image facultative.
+- Position dans le programme.
+- Liste de leçons.
+- Ressources.
+- Évaluation.
+- Durée estimée.
+- Conditions de validation.
+- Statut.
+
+Chaque leçon doit pouvoir avoir son propre contenu pédagogique.
+
+## 6. TYPES DE LEÇONS DISPONIBLES
+
+Créer un système multimédia permettant de composer différents types de leçons.
+
+### A. Leçon vidéo
+
+Le formateur peut :
+
+- Ajouter une vidéo.
+- Importer une vidéo si le stockage est configuré.
+- Ajouter une URL vidéo autorisée.
+- Ajouter un titre.
+- Ajouter une description.
+- Ajouter une transcription.
+- Définir une durée.
+- Ajouter une miniature.
+- Ajouter des ressources complémentaires.
+
+Prévoir la prise en charge de vidéos hébergées sur des services compatibles tels que YouTube, Vimeo ou un stockage vidéo configuré.
+
+Les vidéos privées doivent être accessibles uniquement aux étudiants autorisés.
+
+Prévoir un lecteur vidéo professionnel avec :
+- Lecture et pause.
+- Contrôle du volume.
+- Plein écran.
+- Choix de qualité lorsque disponible.
+- Sous-titres lorsque disponibles.
+- Vitesse de lecture.
+- Reprise de lecture.
+- Sauvegarde de la progression.
+
+### B. Leçon textuelle
+
+Créer un véritable éditeur de contenu pédagogique.
+
+Le formateur doit pouvoir rédiger des cours complets contenant :
+
+- Titres.
+- Sous-titres.
+- Paragraphes.
+- Listes.
+- Tableaux.
+- Images.
+- Illustrations.
+- Liens.
+- Formules.
+- Exemples pratiques.
+- Encadrés pédagogiques.
+- Résumés.
+- Questions de compréhension.
+
+Créer un éditeur WYSIWYG moderne.
+
+Le contenu doit être lisible sur ordinateur, tablette et smartphone.
+
+Prévoir une sauvegarde automatique des brouillons.
+
+Nettoyer et sécuriser les contenus HTML avant leur affichage.
+
+### C. Leçon documentaire
+
+Permettre l'ajout de :
+
+- PDF.
+- Word.
+- PowerPoint.
+- Images.
+- Fichiers pédagogiques.
+- Supports téléchargeables.
+
+Les fichiers doivent être stockés dans Supabase Storage avec des permissions adaptées.
+
+### D. Leçon interactive
+
+Prévoir :
+- Exercices.
+- Quiz.
+- Questions.
+- Études de cas.
+- Travaux pratiques.
+- Activités de compréhension.
+
+Un chapitre peut contenir plusieurs types de leçons.
+
+## 7. GESTION DES VIDÉOS ET DES DOCUMENTS
+
+Créer une bibliothèque multimédia pour chaque formateur.
+
+Fonctionnalités :
+
+- Importation de fichiers.
+- Prévisualisation.
+- Organisation par formation.
+- Recherche.
+- Renommage.
+- Gestion des miniatures.
+- Suppression sécurisée.
+- Vérification des formats.
+- Limitation de taille configurable.
+- Affichage du poids.
+- Gestion des erreurs d'importation.
+
+Prévoir des téléchargements fiables et, si nécessaire, des transferts reprenables.
+
+Éviter de charger les fichiers vidéo volumineux directement dans PostgreSQL.
+
+Utiliser Supabase Storage pour les fichiers et conserver leurs métadonnées dans PostgreSQL.
+
+Prévoir une architecture évolutive pour externaliser les vidéos vers un fournisseur spécialisé si le volume devient important.
+
+Ne jamais rendre publiques les vidéos privées par une simple URL permanente.
+
+## 8. PUBLICATION ET VALIDATION DES COURS
+
+Créer un workflow professionnel :
+
+BROUILLON → EN REVISION → APPROUVÉ → PUBLIÉ.
+
+Le formateur peut enregistrer son travail sans publier immédiatement.
+
+Le Super Admin peut :
+
+- Examiner une formation.
+- Consulter les chapitres.
+- Vérifier les leçons.
+- Demander des corrections.
+- Approuver.
+- Publier.
+- Suspendre.
+- Archiver.
+
+Chaque modification importante doit être traçable.
+
+Lorsqu'une formation est publiée, elle doit être immédiatement disponible selon les conditions d'accès définies.
+
+---
+
+# PARTIE II – ESPACE ÉTUDIANT : APPRENTISSAGE MULTIMODAL
+
+## 9. ACCÈS AUX FORMATIONS APRÈS CONFIRMATION DU PAIEMENT
+
+Mettre en place une véritable gestion des droits d'accès.
+
+Le processus obligatoire :
+
+1. L'étudiant choisit une formation.
+2. Il effectue son inscription.
+3. Il sélectionne un mode d'apprentissage disponible.
+4. Il effectue le paiement selon les modalités proposées.
+5. Le paiement est enregistré dans Supabase.
+6. Le paiement est vérifié.
+7. Le paiement est confirmé par un mécanisme autorisé.
+8. Le système active automatiquement le droit d'accès correspondant.
+9. L'étudiant retrouve la formation dans son espace personnel.
+
+IMPORTANT :
+
+Un paiement simplement déclaré ou un justificatif simplement envoyé ne doit pas être considéré comme automatiquement confirmé.
+
+La confirmation doit être réalisée par une intégration de paiement vérifiée ou par un administrateur autorisé.
+
+Pour un paiement échelonné, respecter les conditions d'accès définies par le Super Admin.
+
+Prévoir les statuts :
+- En attente.
+- En vérification.
+- Confirmé.
+- Refusé.
+- Partiellement payé.
+- Suspendu.
+- Remboursé.
+
+Ne jamais accorder un accès payant sur la seule base d'une modification du navigateur.
+
+## 10. CHOIX DU MODE D'APPRENTISSAGE
+
+Lorsqu'un étudiant s'inscrit à une formation, lui proposer les modalités réellement disponibles.
+
+### OPTION 1 : FORMATION EN LIGNE PAR VIDÉO
+
+L'étudiant suit les leçons vidéo depuis son compte.
+
+Il peut :
+- Visionner les vidéos.
+- Reprendre là où il s'est arrêté.
+- Consulter les chapitres.
+- Suivre sa progression.
+- Télécharger les documents autorisés.
+- Passer les quiz.
+- Effectuer les exercices.
+- Consulter ses résultats.
+
+### OPTION 2 : FORMATION EN LIGNE PAR TEXTE
+
+L'étudiant apprend à partir de cours écrits.
+
+Il peut :
+- Lire les leçons.
+- Consulter les illustrations.
+- Étudier les tableaux.
+- Télécharger les supports.
+- Faire les exercices.
+- Répondre aux quiz.
+- Consulter ses notes.
+- Marquer les leçons comme terminées.
+
+Cette modalité doit fonctionner comme un véritable manuel pédagogique interactif.
+
+### OPTION 3 : FORMATION EN PRÉSENTIEL
+
+L'étudiant suit les cours physiquement au CPA ou dans un lieu de formation configuré.
+
+Créer un espace permettant de consulter :
+- Adresse du lieu.
+- Salle.
+- Nom du formateur.
+- Date de début.
+- Horaires.
+- Calendrier.
+- Jours de cours.
+- Programme.
+- Conditions de présence.
+
+Permettre au formateur de gérer les présences.
+
+Créer :
+- Liste des étudiants.
+- Présent.
+- Absent.
+- Retard.
+- Absence justifiée.
+- Historique des présences.
+
+L'étudiant doit pouvoir consulter son calendrier et ses horaires.
+
+### OPTION 4 : FORMATION HYBRIDE
+
+Prévoir une modalité hybride permettant de combiner :
+- Vidéos en ligne.
+- Leçons textuelles.
+- Cours en présentiel.
+- Exercices pratiques.
+
+Les modalités disponibles doivent être définies par le Super Admin pour chaque formation.
+
+Un étudiant ne doit pas pouvoir choisir un mode qui n'est pas proposé pour la formation.
+
+## 11. TABLEAU DE BORD ÉTUDIANT
+
+Créer une interface premium avec :
+
+- Mes formations.
+- Mes cours en cours.
+- Progression.
+- Prochaines séances.
+- Dernières leçons.
+- Examens.
+- Résultats.
+- Certificats.
+- Documents.
+- Notifications.
+- Historique des paiements.
+- Assistance.
+
+Créer une expérience pédagogique claire et motivante.
+
+Ajouter un indicateur de progression pour chaque formation.
+
+Exemple :
+
+Informatique bureautique
+<text color="success" weight="semibold">65 % terminé</text>
+
+- Chapitre 1 : terminé.
+- Chapitre 2 : terminé.
+- Chapitre 3 : en cours.
+- Chapitre 4 : verrouillé jusqu'à la condition définie.
+
+La progression doit être enregistrée dans Supabase et identique sur tous les appareils.
+
+## 12. SYSTÈME DE PROGRESSION ET DE RÉUSSITE
+
+Suivre automatiquement :
+
+- Leçons consultées.
+- Vidéos regardées.
+- Temps de lecture estimé lorsque mesurable.
+- Exercices effectués.
+- Quiz réussis.
+- Examens validés.
+- Chapitres terminés.
+- Progression totale.
+
+Ne pas considérer automatiquement une vidéo comme terminée simplement parce qu'elle a été ouverte.
+
+Permettre au formateur ou au Super Admin de définir les conditions de validation.
+
+Conserver l'historique des tentatives et des résultats.
+
+---
+
+# PARTIE III – ÉVALUATIONS ET EXAMENS
+
+## 13. CRÉATION DES EXAMENS PAR LE FORMATEUR
+
+Créer un éditeur d'examens complet.
+
+Types de questions :
+- QCM.
+- Choix multiples.
+- Vrai ou faux.
+- Questions ouvertes.
+- Réponses courtes.
+- Exercices pratiques.
+- Études de cas.
+
+Paramètres :
+- Durée.
+- Note maximale.
+- Note minimale.
+- Nombre de tentatives.
+- Date de disponibilité.
+- Date limite.
+- Correction automatique ou manuelle.
+- Mélange des questions.
+- Publication des résultats.
+
+Le formateur doit pouvoir corriger les réponses ouvertes.
+
+L'étudiant doit consulter ses résultats après publication.
+
+Prévoir un historique complet des évaluations.
+
+---
+
+# PARTIE IV – SUPER ADMIN : CENTRE DE COMMANDE ULTRA PROFESSIONNEL
+
+## 14. RECONCEPTION COMPLÈTE DU SUPER ADMIN
+
+Moderniser profondément l'espace Super Admin.
+
+Créer un véritable tableau de bord SaaS de niveau international.
+
+Ne pas se limiter à une interface avec quelques cartes statistiques.
+
+Le Super Admin doit contrôler toute l'activité pédagogique, administrative, commerciale et financière.
+
+Conserver le compte Super Admin déjà enregistré dans Supabase.
+
+Ne pas créer un nouveau compte administrateur.
+
+Ne jamais afficher de bouton Admin dans la navigation publique.
+
+## 15. TABLEAU DE BORD GLOBAL
+
+Afficher des données réelles :
+
+### Indicateurs pédagogiques
+- Nombre total de formations.
+- Formations publiées.
+- Formations en brouillon.
+- Formations en révision.
+- Nombre de chapitres.
+- Nombre de leçons.
+- Nombre de vidéos.
+- Nombre de formateurs.
+- Nombre d'étudiants.
+- Étudiants actifs.
+- Étudiants diplômés.
+- Examens en attente de correction.
+- Taux de réussite.
+
+### Indicateurs financiers
+- Revenus encaissés.
+- Revenus attendus.
+- Paiements en attente.
+- Paiements refusés.
+- Paiements partiels.
+- Montants impayés.
+- Revenus par formation.
+- Revenus mensuels.
+- Répartition par mode de paiement.
+
+### Indicateurs opérationnels
+- Inscriptions récentes.
+- Nouvelles formations.
+- Activité des formateurs.
+- Activité des étudiants.
+- Prochaines séances.
+- Demandes de support.
+- Notifications importantes.
+
+Créer des graphiques interactifs avec filtres par date, formation et catégorie.
+
+Ne jamais afficher de données fictives.
+
+## 16. GESTION AVANCÉE DES FORMATIONS
+
+Créer un module central de gestion des formations.
+
+Le Super Admin peut :
+
+- Créer.
+- Modifier.
+- Publier.
+- Dépublier.
+- Suspendre.
+- Archiver.
+- Supprimer selon les règles de conservation.
+
+Gérer :
+- Prix.
+- Promotions.
+- Durée.
+- Catégorie.
+- Niveau.
+- Modalités.
+- Places.
+- Formateurs.
+- Chapitres.
+- Leçons.
+- Vidéos.
+- Examens.
+- Certificats.
+
+Consulter la structure pédagogique complète de chaque formation.
+
+Pouvoir examiner les contenus créés par les formateurs.
+
+## 17. GESTION DES FORMATEURS
+
+Créer un module RH pédagogique.
+
+Le Super Admin peut :
+
+- Créer un compte formateur.
+- Modifier son profil.
+- Activer ou suspendre son compte.
+- Affecter des formations.
+- Retirer une affectation.
+- Consulter son activité.
+- Consulter les cours créés.
+- Examiner les contenus.
+- Consulter les résultats de ses étudiants.
+- Consulter les évaluations en attente.
+- Consulter les statistiques pédagogiques.
+
+Ajouter un historique des affectations.
+
+Prévoir des permissions détaillées.
+
+## 18. GESTION DES MODALITÉS D'APPRENTISSAGE
+
+Pour chaque formation, permettre au Super Admin de configurer :
+
+- Vidéo en ligne : activé/désactivé.
+- Texte en ligne : activé/désactivé.
+- Présentiel : activé/désactivé.
+- Hybride : activé/désactivé.
+
+Définir :
+- Prix par modalité si nécessaire.
+- Nombre de places en présentiel.
+- Lieu.
+- Calendrier.
+- Horaires.
+- Formateurs.
+- Conditions d'accès.
+- Dates d'inscription.
+- Dates de début et de fin.
+
+Un étudiant ne doit choisir que parmi les options réellement disponibles.
+
+## 19. GESTION FINANCIÈRE AVANCÉE
+
+Créer un centre financier professionnel.
+
+Fonctionnalités :
+- Validation des paiements.
+- Gestion des acomptes.
+- Paiements échelonnés.
+- Soldes restants.
+- Réductions.
+- Bourses.
+- Promotions.
+- Remboursements.
+- Historique.
+- Reçus PDF.
+- Rapports financiers.
+- Export Excel.
+
+Ajouter une vue détaillée par étudiant et par formation.
+
+Conserver les montants historiques des transactions.
+
+## 20. GESTION DES CERTIFICATS
+
+Le Super Admin peut :
+
+- Configurer les modèles.
+- Définir les conditions d'obtention.
+- Valider les résultats.
+- Autoriser la délivrance.
+- Générer les certificats.
+- Révoquer un certificat avec justification.
+- Consulter les certificats délivrés.
+
+Chaque certificat doit posséder un identifiant unique et un QR code de vérification.
+
+---
+
+# PARTIE V – FONCTIONNALITÉS ADMINISTRATIVES SUPPLÉMENTAIRES
+
+## 21. GESTION DES SESSIONS ET DES CLASSES
+
+Créer un système de sessions de formation.
+
+Une formation peut posséder plusieurs sessions.
+
+Exemple :
+
+Formation : Informatique bureautique.
+
+Session A : Janvier 2027.
+Session B : Mars 2027.
+Session C : Juin 2027.
+
+Chaque session doit pouvoir avoir :
+- Un formateur.
+- Un groupe d'étudiants.
+- Une date de début.
+- Une date de fin.
+- Un calendrier.
+- Un lieu.
+- Un nombre de places.
+- Un statut.
+- Un programme pédagogique.
+
+Éviter de confondre le contenu général d'une formation avec les dates et inscriptions d'une session particulière.
+
+## 22. GESTION DES PRÉSENCES
+
+Créer un module de présence pour les formations en présentiel.
+
+Le formateur peut enregistrer les présences.
+
+Le Super Admin peut :
+- Consulter les présences.
+- Corriger les erreurs selon ses permissions.
+- Exporter les listes.
+- Consulter les absences.
+- Analyser les taux de présence.
+
+L'étudiant peut consulter son historique.
+
+## 23. COMMUNICATION ET ASSISTANCE
+
+Créer :
+- Annonces générales.
+- Messages pédagogiques.
+- Notifications.
+- Support étudiant.
+- Support formateur.
+- Alertes administratives.
+
+Permettre au Super Admin de publier une annonce visible par :
+- Tous les étudiants.
+- Tous les formateurs.
+- Une formation particulière.
+- Une session particulière.
+
+---
+
+# PARTIE VI – ARCHITECTURE SUPABASE
+
+## 24. STRUCTURE DES DONNÉES
+
+Utiliser le projet Supabase existant.
+
+Auditer les tables existantes et les adapter sans supprimer les données.
+
+Prévoir notamment les structures suivantes, en réutilisant les équivalents existants :
+
+- profiles
+- roles
+- permissions
+- categories
+- courses
+- course_modalities
+- course_sessions
+- course_modules
+- lessons
+- lesson_resources
+- lesson_progress
+- enrollments
+- learning_entitlements
+- instructors
+- instructor_courses
+- instructor_sessions
+- student_attendance
+- payments
+- payment_installments
+- payment_methods
+- exams
+- exam_questions
+- exam_attempts
+- exam_results
+- certificates
+- notifications
+- announcements
+- support_messages
+- site_settings
+- audit_logs
+
+Ajouter les relations, contraintes, index et clés étrangères nécessaires.
+
+Prévoir les statuts et les dates de création et de modification.
+
+Créer des migrations SQL versionnées.
+
+## 25. SUPABASE STORAGE
+
+Créer des espaces de stockage adaptés :
+
+- course-thumbnails
+- course-videos
+- course-documents
+- lesson-images
+- student-documents
+- instructor-avatars
+- certificates
+
+Configurer les permissions de chaque bucket.
+
+Les contenus pédagogiques privés doivent être protégés.
+
+Utiliser des URL signées lorsque nécessaire.
+
+Ne jamais rendre publiques les données personnelles des étudiants.
+
+## 26. SYNCHRONISATION MULTI-APPAREILS
+
+Tous les appareils doivent consulter les mêmes données Supabase.
+
+Un formateur qui ajoute une vidéo depuis son ordinateur doit pouvoir la retrouver depuis son téléphone.
+
+Un étudiant qui termine un chapitre depuis son téléphone doit retrouver sa progression sur son ordinateur.
+
+Un Super Admin qui modifie un prix doit voir ce prix actualisé dans tous les espaces concernés.
+
+Utiliser Supabase Realtime pour les mises à jour pertinentes et des requêtes de rafraîchissement fiables.
+
+Ne pas utiliser localStorage comme base de données métier.
+
+## 27. SÉCURITÉ ET AUTORISATIONS
+
+Configurer RLS sur toutes les tables exposées.
+
+Règles fondamentales :
+
+- Le Super Admin contrôle la plateforme.
+- L'Admin agit selon ses permissions.
+- Le formateur accède uniquement à ses formations attribuées.
+- L'étudiant accède uniquement à ses données et aux formations auxquelles il est autorisé.
+- Les documents privés sont protégés.
+- Les paiements sont vérifiés côté serveur.
+- Les rôles privilégiés ne peuvent pas être modifiés depuis le navigateur.
+
+Conserver les secrets uniquement dans les environnements sécurisés.
+
+GitHub Pages ne doit contenir aucune clé service_role.
+
+---
+
+# PARTIE VII – DESIGN ET EXPÉRIENCE UTILISATEUR
+
+## 28. DESIGN DU FORMATEUR
+
+Créer une interface professionnelle comprenant :
+
+- Sidebar moderne.
+- Tableau de bord.
+- Mes formations.
+- Éditeur de cours.
+- Gestion des chapitres.
+- Gestion des leçons.
+- Bibliothèque multimédia.
+- Examens.
+- Résultats.
+- Étudiants.
+- Calendrier.
+- Présences.
+- Notifications.
+- Profil.
+
+Créer un éditeur de cours agréable, avec une zone centrale de rédaction et un panneau de structure des chapitres.
+
+Prévoir une prévisualisation du cours exactement comme l'étudiant le verra.
+
+## 29. DESIGN ÉTUDIANT
+
+Créer une interface d'apprentissage moderne.
+
+Le lecteur de cours doit proposer :
+
+- Navigation latérale entre chapitres.
+- Zone de lecture centrale.
+- Vidéo ou texte selon la leçon.
+- Ressources complémentaires.
+- Barre de progression.
+- Navigation entre leçons.
+- Bouton de validation.
+- Mode plein écran lorsque pertinent.
+
+Le design doit être parfaitement responsive.
+
+## 30. DESIGN SUPER ADMIN
+
+Créer un véritable cockpit administratif.
+
+Fonctionnalités visuelles :
+
+- Sidebar rétractable.
+- Recherche globale.
+- Notifications.
+- Mode clair/sombre.
+- Graphiques.
+- Tableaux professionnels.
+- Filtres avancés.
+- Pagination.
+- Export PDF et Excel.
+- Gestion des profils.
+- Journal d'activité.
+- Paramètres centralisés.
+
+Créer une cohérence visuelle entre tous les modules.
+
+Ne pas surcharger l'interface.
+
+Chaque écran doit être rapide, lisible et intuitif.
+
+---
+
+# PARTIE VIII – TESTS OBLIGATOIRES
+
+## 31. TESTS FORMATEUR
+
+Tester réellement :
+
+1. Connexion formateur.
+2. Affichage des formations attribuées.
+3. Création d'un chapitre.
+4. Création d'une leçon textuelle.
+5. Importation d'une vidéo.
+6. Ajout d'un document PDF.
+7. Création d'un quiz.
+8. Modification d'un chapitre.
+9. Enregistrement d'un brouillon.
+10. Soumission pour validation.
+11. Publication autorisée.
+12. Consultation des étudiants.
+13. Correction des examens.
+
+## 32. TESTS ÉTUDIANT
+
+Tester :
+
+1. Inscription.
+2. Paiement.
+3. Confirmation réelle.
+4. Activation des droits d'accès.
+5. Choix du mode d'apprentissage.
+6. Accès à une vidéo.
+7. Lecture d'une leçon textuelle.
+8. Téléchargement d'un document autorisé.
+9. Consultation des chapitres.
+10. Progression.
+11. Quiz.
+12. Examen.
+13. Résultats.
+14. Certificat.
+15. Synchronisation entre téléphone et ordinateur.
+
+## 33. TESTS SUPER ADMIN
+
+Tester :
+
+- Gestion des formations.
+- Gestion des tarifs.
+- Gestion des formateurs.
+- Affectations.
+- Validation des cours.
+- Gestion des étudiants.
+- Gestion des paiements.
+- Gestion des sessions.
+- Gestion des présences.
+- Gestion des certificats.
+- Paramètres.
+- Permissions.
+- Journaux.
+
+Aucune fonctionnalité ne doit être déclarée terminée sans vérification.
+
+---
+
+# PARTIE IX – LIVRAISON
+
+À la fin, fournir :
+
+1. Le code source complet.
+2. L'espace formateur fonctionnel.
+3. L'espace étudiant fonctionnel.
+4. Le lecteur multimédia.
+5. L'éditeur de cours.
+6. Le système de chapitres et de leçons.
+7. Le système de paiement et d'accès.
+8. Le système de sessions et de présences.
+9. Le Super Admin modernisé.
+10. Les migrations SQL.
+11. Les politiques RLS.
+12. Les configurations Storage.
+13. Les fonctions serveur nécessaires.
+14. Le rapport des tests.
+15. La documentation technique.
+16. La procédure de déploiement GitHub Pages.
+
+Le frontend doit rester compatible avec GitHub Pages et les opérations sensibles doivent être assurées par Supabase et ses fonctions serveur.
+
+---
+
+# DIRECTIVE FINALE – EXIGENCE DE QUALITÉ INTERNATIONALE
+
+Je veux faire du CPA une véritable institution de formation numérique.
+
+Le formateur doit pouvoir construire un cours complet avec des chapitres, des vidéos, des textes, des exercices, des documents et des examens.
+
+L'étudiant doit pouvoir apprendre selon la modalité choisie et autorisée : vidéo, texte, présentiel ou hybride.
+
+Le paiement confirmé doit déclencher les droits d'accès appropriés.
+
+Le Super Admin doit disposer d'un contrôle complet et professionnel sur les formations, les formateurs, les étudiants, les tarifs, les paiements, les sessions et les contenus.
+
+Toutes les données doivent être centralisées dans Supabase.
+
+Toutes les interfaces doivent fonctionner avec les mêmes données sur téléphone et ordinateur.
+
+Ne me livre pas une maquette.
+
+Ne laisse pas de boutons fictifs.
+
+Ne supprime pas les données existantes.
+
+Ne modifie pas inutilement les fonctionnalités opérationnelles.
+
+Prends les décisions techniques nécessaires.
+
+Commence par l'audit intégral, puis réalise les modules, les intégrations, les tests et la documentation.
+
+**OBJECTIF : LIVRER UNE VÉRITABLE PLATEFORME LMS PROFESSIONNELLE, MODERNE, SÉCURISÉE, COMPLÈTE ET PRÊTE À ÊTRE UTILISÉE PAR LE CENTRE PROFESSIONNEL ALIANE.**

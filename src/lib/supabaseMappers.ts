@@ -1,12 +1,17 @@
 import type {
+  AnnouncementItem,
+  AttendanceStatus,
   AuditLog,
   Category,
   Certificate,
   Course,
   CourseLevel,
   CourseModality,
+  CourseModalityCode,
+  CourseModalityConfig,
   CourseModule,
   CoursePriceHistory,
+  CourseSession,
   CourseStatus,
   CpaDatabaseState,
   CurrencyCode,
@@ -15,10 +20,18 @@ import type {
   Exam,
   ExamAttempt,
   FaqItem,
+  InstallmentRecord,
   Instructor,
+  InstructorAssignmentLog,
+  InstructorSessionAssignment,
+  InteractiveLessonExercise,
+  LearningEntitlement,
   Lesson,
   LessonContentType,
   LessonProgress,
+  LessonVideoSource,
+  MediaAsset,
+  MediaAssetType,
   NewsItem,
   NotificationTemplate,
   PartnerItem,
@@ -30,13 +43,16 @@ import type {
   RoleConfig,
   Scholarship,
   SecurityEvent,
+  SessionStatus,
   SiteSettings,
   Student,
+  StudentAttendance,
   StudentStatus,
   SupportMessage,
   Testimonial,
   UserAccount,
   UserRole,
+  VideoProvider,
   NewsletterSubscriber,
 } from '../types/cpa';
 import { ALL_PERMISSIONS } from './seedData';
@@ -145,17 +161,25 @@ export const DEFAULT_PAYMENT_METHODS: PaymentMethodConfig[] = [
  */
 export function createEmptyCpaState(): CpaDatabaseState {
   return {
-    version: 8,
+    version: 9,
     users: [],
     roles: DEFAULT_ROLES_CONFIG.map((r) => ({ ...r, permissions: [...r.permissions] })),
     categories: [],
     instructors: [],
     courses: [],
+    courseModalities: [],
+    courseSessions: [],
+    instructorSessions: [],
+    instructorAssignmentLogs: [],
     priceHistory: [],
     modules: [],
     lessons: [],
     students: [],
     enrollments: [],
+    installments: [],
+    learningEntitlements: [],
+    studentAttendance: [],
+    mediaAssets: [],
     paymentMethods: DEFAULT_PAYMENT_METHODS.map((pm) => ({ ...pm })),
     payments: [],
     discounts: [],
@@ -166,6 +190,7 @@ export function createEmptyCpaState(): CpaDatabaseState {
     certificates: [],
     notifications: [],
     notificationTemplates: [],
+    announcements: [],
     testimonials: [],
     news: [],
     faqs: [],
@@ -304,6 +329,11 @@ export function mapCourseRow(row: DbRow): Course {
     certificateAvailable: bool(row.certificate_available, true),
     passingScore: num(row.passing_score, 70),
     status: (str(row.status, 'draft') as CourseStatus),
+    reviewFeedback: optStr(row.review_feedback),
+    reviewedBy: optStr(row.reviewed_by),
+    reviewedAt: optStr(row.reviewed_at),
+    submittedForReviewAt: optStr(row.submitted_for_review_at),
+    createdBy: optStr(row.created_by),
     isFeatured: bool(row.is_featured, false),
     isRecommended: bool(row.is_recommended, false),
     isDemo: bool(row.is_demo, false),
@@ -343,6 +373,11 @@ export function mapCourseToRow(course: Course): DbRow {
     certificate_available: course.certificateAvailable,
     passing_score: course.passingScore,
     status: course.status,
+    review_feedback: course.reviewFeedback ?? null,
+    reviewed_by: course.reviewedBy || null,
+    reviewed_at: course.reviewedAt || null,
+    submitted_for_review_at: course.submittedForReviewAt || null,
+    created_by: course.createdBy || null,
     is_featured: course.isFeatured,
     is_recommended: course.isRecommended,
     is_demo: Boolean(course.isDemo),
@@ -366,30 +401,107 @@ export function mapPriceHistoryRow(row: DbRow): CoursePriceHistory {
   };
 }
 
+export function mapCourseModalityRow(row: DbRow): CourseModalityConfig {
+  return {
+    id: str(row.id),
+    courseId: str(row.course_id),
+    modalityCode: str(row.modality_code, 'hybrid') as CourseModalityCode,
+    isEnabled: bool(row.is_enabled, true),
+    customPrice: optNum(row.custom_price),
+    maxSeats: optNum(row.max_seats),
+    scheduleSummary: optStr(row.schedule_summary),
+    venueDetails: optStr(row.venue_details),
+    notes: optStr(row.notes),
+  };
+}
+
+export function mapCourseSessionRow(row: DbRow): CourseSession {
+  return {
+    id: str(row.id),
+    courseId: str(row.course_id),
+    title: str(row.title),
+    code: str(row.code),
+    modalityCode: str(row.modality_code, 'in_person') as CourseModalityCode,
+    startDate: str(row.start_date),
+    endDate: optStr(row.end_date),
+    scheduleText: str(row.schedule_text),
+    campusLocation: str(row.campus_location, OFFICIAL_CPA_ADDRESS),
+    roomName: optStr(row.room_name),
+    maxSeats: num(row.max_seats, 30),
+    instructorId: optStr(row.instructor_id),
+    status: str(row.status, 'open') as SessionStatus,
+    notes: optStr(row.notes),
+  };
+}
+
+export function mapInstructorSessionRow(row: DbRow): InstructorSessionAssignment {
+  return {
+    id: str(row.id),
+    instructorId: str(row.instructor_id),
+    sessionId: str(row.session_id),
+    roleLabel: str(row.role_label, 'Formateur principal'),
+    assignedAt: str(row.assigned_at, new Date().toISOString()),
+  };
+}
+
+export function mapInstructorAssignmentLogRow(row: DbRow): InstructorAssignmentLog {
+  return {
+    id: str(row.id),
+    instructorId: str(row.instructor_id),
+    courseId: optStr(row.course_id),
+    sessionId: optStr(row.session_id),
+    action: str(row.action, 'assigned') as InstructorAssignmentLog['action'],
+    actedByEmail: optStr(row.acted_by_email),
+    notes: optStr(row.notes),
+    createdAt: str(row.created_at, new Date().toISOString()),
+  };
+}
+
 export function mapModuleRow(row: DbRow): CourseModule {
   return {
     id: str(row.id),
     courseId: str(row.course_id),
     title: str(row.title),
     description: str(row.description),
+    objectives: strArr(row.objectives),
+    coverImageUrl: optStr(row.cover_image_url),
+    estimatedMinutes: optNum(row.estimated_minutes),
+    prerequisiteModuleId: optStr(row.prerequisite_module_id),
+    completionRule: (optStr(row.completion_rule) as CourseModule['completionRule']) ?? 'all_lessons',
     sortOrder: num(row.sort_order, 1),
     isPublished: bool(row.is_published, true),
   };
 }
 
 export function mapLessonRow(row: DbRow, resources: Lesson['resources'] = []): Lesson {
+  const rawSources = Array.isArray(row.video_sources) ? (row.video_sources as LessonVideoSource[]) : undefined;
+  const rawInteractive =
+    row.interactive_data && typeof row.interactive_data === 'object'
+      ? (row.interactive_data as InteractiveLessonExercise)
+      : undefined;
   return {
     id: str(row.id),
     moduleId: str(row.module_id),
     courseId: str(row.course_id),
     title: str(row.title),
+    description: optStr(row.description),
     contentType: (str(row.content_type, 'text') as LessonContentType),
     videoUrl: optStr(row.video_url),
+    videoProvider: optStr(row.video_provider) as VideoProvider | undefined,
+    videoStoragePath: optStr(row.video_storage_path),
+    videoSources: rawSources,
+    captionsUrl: optStr(row.captions_url),
+    thumbnailUrl: optStr(row.thumbnail_url),
+    transcript: optStr(row.transcript),
+    minWatchPercent: optNum(row.min_watch_percent) ?? 80,
     textContent: str(row.text_content),
+    htmlContent: optStr(row.html_content),
+    interactiveData: rawInteractive,
     durationMinutes: num(row.duration_minutes, 15),
     sortOrder: num(row.sort_order, 1),
     isFreePreview: bool(row.is_free_preview, false),
     isPublished: bool(row.is_published, true),
+    status: (optStr(row.status) as Lesson['status']) ?? 'published',
     resources,
   };
 }
@@ -424,6 +536,8 @@ export function mapEnrollmentRow(row: DbRow): Enrollment {
     id: str(row.id),
     studentId: str(row.student_id),
     courseId: str(row.course_id),
+    chosenModality: optStr(row.chosen_modality) as CourseModalityCode | undefined,
+    sessionId: optStr(row.session_id),
     status: (str(row.status, 'En attente de validation') as StudentStatus),
     accessGranted: bool(row.access_granted, false),
     paymentPlan: (str(row.payment_plan, 'full') as Enrollment['paymentPlan']),
@@ -439,6 +553,79 @@ export function mapEnrollmentRow(row: DbRow): Enrollment {
     validatedBy: optStr(row.validated_by),
     validatedAt: optStr(row.validated_at),
     enrolledAt: str(row.enrolled_at, new Date().toISOString()),
+  };
+}
+
+export function mapInstallmentRow(row: DbRow): InstallmentRecord {
+  return {
+    id: str(row.id),
+    enrollmentId: str(row.enrollment_id),
+    installmentNumber: num(row.installment_number, 1),
+    amountDue: num(row.amount_due, 0),
+    amountPaid: num(row.amount_paid, 0),
+    dueDate: str(row.due_date),
+    status: str(row.status, 'pending') as InstallmentRecord['status'],
+  };
+}
+
+export function mapLearningEntitlementRow(row: DbRow): LearningEntitlement {
+  return {
+    id: str(row.id),
+    enrollmentId: str(row.enrollment_id),
+    studentId: str(row.student_id),
+    courseId: str(row.course_id),
+    sessionId: optStr(row.session_id),
+    modalityCode: optStr(row.modality_code) as CourseModalityCode | undefined,
+    isActive: bool(row.is_active, false),
+    grantedReason: optStr(row.granted_reason),
+    grantedAt: optStr(row.granted_at),
+    revokedAt: optStr(row.revoked_at),
+  };
+}
+
+export function mapStudentAttendanceRow(row: DbRow): StudentAttendance {
+  return {
+    id: str(row.id),
+    sessionId: str(row.session_id),
+    courseId: str(row.course_id),
+    studentId: str(row.student_id),
+    attendanceDate: str(row.attendance_date),
+    status: str(row.status, 'present') as AttendanceStatus,
+    notes: optStr(row.notes),
+    recordedBy: optStr(row.recorded_by),
+    updatedAt: str(row.updated_at, new Date().toISOString()),
+  };
+}
+
+export function mapMediaAssetRow(row: DbRow): MediaAsset {
+  return {
+    id: str(row.id),
+    ownerProfileId: optStr(row.owner_profile_id),
+    courseId: optStr(row.course_id),
+    bucketName: str(row.bucket_name, 'course-documents'),
+    storagePath: str(row.storage_path),
+    publicUrl: optStr(row.public_url),
+    title: str(row.title),
+    assetType: str(row.asset_type, 'other') as MediaAssetType,
+    mimeType: optStr(row.mime_type),
+    fileSizeBytes: optNum(row.file_size_bytes),
+    durationSeconds: optNum(row.duration_seconds),
+    createdAt: str(row.created_at, new Date().toISOString()),
+  };
+}
+
+export function mapAnnouncementRow(row: DbRow): AnnouncementItem {
+  return {
+    id: str(row.id),
+    title: str(row.title),
+    content: str(row.content),
+    targetAudience: str(row.target_audience, 'all') as AnnouncementItem['targetAudience'],
+    courseId: optStr(row.course_id),
+    sessionId: optStr(row.session_id),
+    expiresAt: optStr(row.expires_at),
+    createdBy: optStr(row.created_by),
+    isPublished: bool(row.is_published, true),
+    createdAt: str(row.created_at, new Date().toISOString()),
   };
 }
 
@@ -513,6 +700,8 @@ export function mapLessonProgressRow(row: DbRow): LessonProgress {
     courseId: str(row.course_id),
     isCompleted: bool(row.is_completed, false),
     lastPositionSeconds: num(row.last_position_seconds, 0),
+    watchPercent: optNum(row.watch_percent),
+    videoDurationSeconds: optNum(row.video_duration_seconds),
     timeSpentMinutes: num(row.time_spent_minutes, 0),
     personalNotes: str(row.personal_notes),
     completedAt: optStr(row.completed_at),
@@ -530,6 +719,11 @@ export function mapExamRow(row: DbRow, questions: Exam['questions'] = []): Exam 
     durationMinutes: num(row.duration_minutes, 30),
     passingScore: num(row.passing_score, 70),
     maxAttempts: num(row.max_attempts, 2),
+    availableFrom: optStr(row.available_from),
+    availableUntil: optStr(row.available_until),
+    shuffleQuestions: bool(row.shuffle_questions, false),
+    gradingMode: (optStr(row.grading_mode) as Exam['gradingMode']) ?? 'mixed',
+    resultsPublished: row.results_published === undefined ? true : bool(row.results_published, true),
     isPublished: bool(row.is_published, true),
     questions,
   };

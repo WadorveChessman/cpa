@@ -3,7 +3,7 @@ import { Activity, Database, RefreshCw, ShieldAlert, Trash2, UploadCloud } from 
 import { useCpa } from '../../lib/cpaStore';
 import { APP_VERSION } from '../../lib/pwa';
 import { ALL_PERMISSIONS } from '../../lib/seedData';
-import type { SiteSettings, SupabaseDiagnosticReport, UserRole } from '../../types/cpa';
+import type { AnnouncementItem, SiteSettings, SupabaseDiagnosticReport, UserRole } from '../../types/cpa';
 
 export const SuperAdminSystem: React.FC<{
   section:
@@ -30,6 +30,7 @@ export const SuperAdminSystem: React.FC<{
     migrateLegacyLocalDataToSupabase,
     dismissLegacyLocalData,
     sendAnnouncement,
+    publishTargetedAnnouncement,
     replySupportMessage,
     setTestimonialStatus,
     saveNews,
@@ -43,10 +44,13 @@ export const SuperAdminSystem: React.FC<{
 
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Notifications
+  // Notifications & Annonces ciblées
   const [annTitle, setAnnTitle] = useState('');
   const [annBody, setAnnBody] = useState('');
-  const [annTarget, setAnnTarget] = useState<UserRole | 'all'>('all');
+  const [annAudience, setAnnAudience] = useState<AnnouncementItem['targetAudience']>('all');
+  const [annCourseId, setAnnCourseId] = useState(db.courses[0]?.id ?? '');
+  const [annSessionId, setAnnSessionId] = useState(db.courseSessions[0]?.id ?? '');
+  const [annExpiresAt, setAnnExpiresAt] = useState('');
   const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
 
   // Contenu public
@@ -90,92 +94,188 @@ export const SuperAdminSystem: React.FC<{
 
       {/* NOTIFICATIONS & SUPPORT */}
       {section === 'notifications' && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <form
-            onSubmit={async (e) => {
-              e.preventDefault();
-              const res = await sendAnnouncement({ title: annTitle, body: annBody, targetRole: annTarget });
-              if (!res.ok) {
-                setFeedback({ ok: false, text: res.error ?? 'Impossible de diffuser l’annonce.' });
-                return;
-              }
-              setAnnTitle('');
-              setAnnBody('');
-              setFeedback({ ok: true, text: 'Annonce générale diffusée.' });
-            }}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
-          >
-            <h1 className="font-display text-xl font-bold">Diffuser une annonce</h1>
-            <select
-              value={annTarget}
-              onChange={(e) => setAnnTarget(e.target.value as UserRole | 'all')}
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const res = await publishTargetedAnnouncement({
+                  title: annTitle,
+                  content: annBody,
+                  targetAudience: annAudience,
+                  courseId: annAudience === 'course' ? annCourseId : undefined,
+                  sessionId: annAudience === 'session' ? annSessionId : undefined,
+                  expiresAt: annExpiresAt || undefined,
+                });
+                if (!res.ok) {
+                  setFeedback({ ok: false, text: res.error ?? 'Impossible de diffuser l’annonce.' });
+                  return;
+                }
+                if (annAudience === 'all' || annAudience === 'students' || annAudience === 'instructors') {
+                  const mappedRole: UserRole | 'all' =
+                    annAudience === 'students'
+                      ? 'student'
+                      : annAudience === 'instructors'
+                        ? 'instructor'
+                        : 'all';
+                  await sendAnnouncement({ title: annTitle, body: annBody, targetRole: mappedRole });
+                }
+                setAnnTitle('');
+                setAnnBody('');
+                setAnnExpiresAt('');
+                setFeedback({ ok: true, text: 'Annonce ciblée publiée et synchronisée.' });
+              }}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
             >
-              <option value="all">Tous les utilisateurs</option>
-              <option value="student">Étudiants uniquement</option>
-              <option value="instructor">Formateurs uniquement</option>
-            </select>
-            <input
-              required
-              value={annTitle}
-              onChange={(e) => setAnnTitle(e.target.value)}
-              placeholder="Titre de l’annonce"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
-            />
-            <textarea
-              required
-              rows={3}
-              value={annBody}
-              onChange={(e) => setAnnBody(e.target.value)}
-              placeholder="Contenu du message..."
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
-            />
-            <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white">
-              Envoyer la notification
-            </button>
-          </form>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
-            <h2 className="font-display text-xl font-bold">Messages reçus &amp; Assistance</h2>
-            {db.supportMessages.length === 0 ? (
-              <p className="text-xs text-slate-500">Aucun message reçu.</p>
-            ) : (
-              db.supportMessages.map((msg) => (
-                <div key={msg.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <strong>{msg.senderName} ({msg.senderEmail})</strong>
-                    <span className="font-mono">{msg.status}</span>
-                  </div>
-                  <p className="font-semibold">{msg.subject}</p>
-                  <p className="text-slate-600 dark:text-slate-400">{msg.message}</p>
-                  {msg.replyText ? (
-                    <p className="text-emerald-700 dark:text-emerald-400">Réponse : {msg.replyText}</p>
-                  ) : (
-                    <div className="flex gap-2 pt-1">
-                      <input
-                        value={replyDrafts[msg.id] ?? ''}
-                        onChange={(e) => setReplyDrafts((d) => ({ ...d, [msg.id]: e.target.value }))}
-                        placeholder="Votre réponse..."
-                        className="flex-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
-                      />
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const res = await replySupportMessage(msg.id, replyDrafts[msg.id] ?? 'Reçu');
-                          if (!res.ok) {
-                            setFeedback({ ok: false, text: res.error ?? 'Impossible d’envoyer la réponse.' });
-                          } else {
-                            setFeedback({ ok: true, text: 'Réponse enregistrée.' });
-                          }
-                        }}
-                        className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white"
-                      >
-                        Répondre
-                      </button>
-                    </div>
-                  )}
+              <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+                Diffuser une annonce ciblée
+              </h1>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-medium mb-1">Public cible</label>
+                  <select
+                    value={annAudience}
+                    onChange={(e) =>
+                      setAnnAudience(e.target.value as AnnouncementItem['targetAudience'])
+                    }
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                  >
+                    <option value="all">Tous les utilisateurs</option>
+                    <option value="students">Étudiants uniquement</option>
+                    <option value="instructors">Formateurs uniquement</option>
+                    <option value="course">Formation spécifique</option>
+                    <option value="session">Séance / Cohorte spécifique</option>
+                  </select>
                 </div>
-              ))
+                <div>
+                  <label className="block font-medium mb-1">Expiration (optionnelle)</label>
+                  <input
+                    type="date"
+                    value={annExpiresAt}
+                    onChange={(e) => setAnnExpiresAt(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+                  />
+                </div>
+              </div>
+
+              {annAudience === 'course' && (
+                <select
+                  value={annCourseId}
+                  onChange={(e) => setAnnCourseId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                >
+                  {db.courses.map((c) => (
+                    <option key={c.id} value={c.id}>{c.title}</option>
+                  ))}
+                </select>
+              )}
+
+              {annAudience === 'session' && (
+                <select
+                  value={annSessionId}
+                  onChange={(e) => setAnnSessionId(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                >
+                  {db.courseSessions.map((s) => (
+                    <option key={s.id} value={s.id}>{s.title} ({s.code})</option>
+                  ))}
+                </select>
+              )}
+
+              <input
+                required
+                value={annTitle}
+                onChange={(e) => setAnnTitle(e.target.value)}
+                placeholder="Titre de l’annonce"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              />
+              <textarea
+                required
+                rows={3}
+                value={annBody}
+                onChange={(e) => setAnnBody(e.target.value)}
+                placeholder="Contenu du message..."
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+              />
+              <button type="submit" className="rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800">
+                Publier l’annonce
+              </button>
+            </form>
+
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+              <h2 className="font-display text-xl font-bold text-slate-900 dark:text-white">Messages reçus &amp; Assistance</h2>
+              {db.supportMessages.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">Aucun message reçu.</p>
+              ) : (
+                db.supportMessages.map((msg) => (
+                  <div key={msg.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2 text-xs">
+                    <div className="flex justify-between">
+                      <strong>{msg.senderName} ({msg.senderEmail})</strong>
+                      <span className="font-mono">{msg.status}</span>
+                    </div>
+                    <p className="font-semibold">{msg.subject}</p>
+                    <p className="text-slate-600 dark:text-slate-400">{msg.message}</p>
+                    {msg.replyText ? (
+                      <p className="text-emerald-700 dark:text-emerald-400">Réponse : {msg.replyText}</p>
+                    ) : (
+                      <div className="flex gap-2 pt-1">
+                        <input
+                          value={replyDrafts[msg.id] ?? ''}
+                          onChange={(e) => setReplyDrafts((d) => ({ ...d, [msg.id]: e.target.value }))}
+                          placeholder="Votre réponse..."
+                          className="flex-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5"
+                        />
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await replySupportMessage(msg.id, replyDrafts[msg.id] ?? 'Reçu');
+                            if (!res.ok) {
+                              setFeedback({ ok: false, text: res.error ?? 'Impossible d’envoyer la réponse.' });
+                            } else {
+                              setFeedback({ ok: true, text: 'Réponse enregistrée.' });
+                            }
+                          }}
+                          className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white"
+                        >
+                          Répondre
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-3">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+              Historique des annonces ciblées ({db.announcements.length})
+            </h2>
+            {db.announcements.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Aucune annonce ciblée publiée pour l’instant.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                {db.announcements.slice(0, 12).map((ann) => {
+                  const crs = ann.courseId ? db.courses.find((c) => c.id === ann.courseId) : undefined;
+                  const sess = ann.sessionId ? db.courseSessions.find((s) => s.id === ann.sessionId) : undefined;
+                  return (
+                    <div key={ann.id} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <strong className="text-slate-900 dark:text-white">{ann.title}</strong>
+                        <span className="font-mono text-[10px] text-blue-700 dark:text-blue-400">
+                          {ann.targetAudience}
+                        </span>
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-300">{ann.content}</p>
+                      <p className="text-[11px] text-slate-400">
+                        {crs ? `Formation : ${crs.title} · ` : ''}
+                        {sess ? `Séance : ${sess.title} · ` : ''}
+                        Publiée le {new Date(ann.createdAt).toLocaleDateString('fr-FR')}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>
@@ -699,9 +799,10 @@ export const SuperAdminSystem: React.FC<{
 
                 {(diagReport.summary.hasGrantError || diagReport.summary.hasRlsRecursion || diagReport.summary.hasMissingTables) && (
                   <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
-                    Action requise côté Supabase SQL Editor : exécutez le script non destructif{' '}
+                    Action requise côté Supabase SQL Editor : exécutez les scripts additifs non destructifs{' '}
                     <code className="font-mono font-semibold">supabase/migrations/005_centralize_sync_and_rls.sql</code>{' '}
-                    pour corriger les droits GRANT / RLS et activer la table <code className="font-mono">course_price_history</code> et Realtime.
+                    puis <code className="font-mono font-semibold">supabase/migrations/006_lms_platform_9_upgrade.sql</code>{' '}
+                    pour corriger les droits GRANT / RLS, activer les tables 9.0, les buckets Storage et Realtime.
                   </div>
                 )}
 
