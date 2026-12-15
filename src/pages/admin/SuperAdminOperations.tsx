@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Award, Check, Download, Plus, Printer, Trash2, X } from 'lucide-react';
 import { useCpa } from '../../lib/cpaStore';
-import { formatMoney } from '../../lib/domainRules';
+import { COURSE_STATUS_LABELS, formatMoney } from '../../lib/domainRules';
 import type { Course, CourseLevel, CourseModality, CourseStatus, StudentStatus } from '../../types/cpa';
 import { getStatusTone, StatusText } from '../../components/DesignSystem';
 import { PrintableCertificateModal, PrintableReceiptModal } from '../../components/PrintableDocuments';
@@ -21,6 +21,7 @@ export const SuperAdminOperations: React.FC<{
   const {
     db,
     saveCourse,
+    updateCourseStatus,
     archiveCourse,
     saveCategory,
     deleteCategory,
@@ -44,12 +45,14 @@ export const SuperAdminOperations: React.FC<{
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const pageSize = 8;
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [receiptId, setReceiptId] = useState<string | null>(null);
   const [certModalId, setCertModalId] = useState<string | null>(null);
 
   // Éditeur de formation
   const [editingCourse, setEditingCourse] = useState<Partial<Course> | null>(null);
+  const [courseFormError, setCourseFormError] = useState<string | null>(null);
+  const [courseSaving, setCourseSaving] = useState(false);
 
   // Ajout catégorie
   const [catName, setCatName] = useState('');
@@ -89,6 +92,15 @@ export const SuperAdminOperations: React.FC<{
   const [exOptionA, setExOptionA] = useState('');
   const [exOptionB, setExOptionB] = useState('');
 
+  useEffect(() => {
+    if (!stuCourse && db.courses[0]?.id) setStuCourse(db.courses[0].id);
+    if (!exCourseId && db.courses[0]?.id) setExCourseId(db.courses[0].id);
+  }, [db.courses, stuCourse, exCourseId]);
+
+  useEffect(() => {
+    if (!schStudentId && db.students[0]?.id) setSchStudentId(db.students[0].id);
+  }, [db.students, schStudentId]);
+
   const exportPaymentsCsv = () => {
     const header = 'Reference,Etudiant,Formation,Montant,Devise,Mode,Statut,Date\n';
     const rows = db.payments
@@ -122,8 +134,14 @@ export const SuperAdminOperations: React.FC<{
   return (
     <div className="space-y-6">
       {feedback && (
-        <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 px-4 py-3 text-xs text-blue-900 dark:text-blue-200 flex items-center justify-between">
-          <span>{feedback}</span>
+        <div
+          className={`rounded-lg border px-4 py-3 text-xs flex items-center justify-between ${
+            feedback.ok
+              ? 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200'
+              : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200'
+          }`}
+        >
+          <span>{feedback.text}</span>
           <button type="button" onClick={() => setFeedback(null)} aria-label="Fermer">
             <X className="w-4 h-4" />
           </button>
@@ -139,11 +157,13 @@ export const SuperAdminOperations: React.FC<{
             </h1>
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                setCourseFormError(null);
                 setEditingCourse({
                   title: '',
                   code: `CPA-${db.courses.length + 110}`,
-                  categoryId: db.categories[0]?.id ?? 'cat-inf',
+                  categoryId: db.categories[0]?.id ?? '',
+                  coverImageUrl: '',
                   level: 'Débutant',
                   modality: 'Hybride',
                   durationHours: 60,
@@ -160,8 +180,8 @@ export const SuperAdminOperations: React.FC<{
                   status: 'published',
                   shortDescription: '',
                   fullDescription: '',
-                })
-              }
+                });
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800"
             >
               <Plus className="w-4 h-4" />
@@ -171,11 +191,23 @@ export const SuperAdminOperations: React.FC<{
 
           {editingCourse && (
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
-                const saved = saveCourse(editingCourse);
+                setCourseFormError(null);
+                setCourseSaving(true);
+                const res = await saveCourse(editingCourse);
+                setCourseSaving(false);
+                if (!res.ok || !res.data) {
+                  const errMsg = res.error ?? 'Impossible d’enregistrer la formation.';
+                  setCourseFormError(errMsg);
+                  setFeedback({ ok: false, text: errMsg });
+                  return;
+                }
                 setEditingCourse(null);
-                setFeedback(`Formation « ${saved.title} » enregistrée et synchronisée.`);
+                setFeedback({
+                  ok: true,
+                  text: `Formation « ${res.data.title} » enregistrée et synchronisée dans Supabase.`,
+                });
               }}
               className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
             >
@@ -187,6 +219,11 @@ export const SuperAdminOperations: React.FC<{
                   Annuler
                 </button>
               </div>
+              {courseFormError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                  {courseFormError}
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
                 <div className="sm:col-span-2">
                   <label className="block font-medium mb-1">Titre *</label>
@@ -294,9 +331,9 @@ export const SuperAdminOperations: React.FC<{
                     onChange={(e) => setEditingCourse({ ...editingCourse, status: e.target.value as CourseStatus })}
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                   >
-                    <option value="published">Publiée</option>
-                    <option value="draft">En préparation</option>
-                    <option value="archived">Archivée</option>
+                    {(Object.entries(COURSE_STATUS_LABELS) as [CourseStatus, string][]).map(([val, label]) => (
+                      <option key={val} value={val}>{label}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
@@ -306,10 +343,20 @@ export const SuperAdminOperations: React.FC<{
                     onChange={(e) => setEditingCourse({ ...editingCourse, instructorId: e.target.value })}
                     className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
                   >
+                    <option value="">Non assigné</option>
                     {db.instructors.map((i) => (
                       <option key={i.id} value={i.id}>{i.fullName}</option>
                     ))}
                   </select>
+                </div>
+                <div className="sm:col-span-3">
+                  <label className="block font-medium mb-1">URL image de couverture (optionnel)</label>
+                  <input
+                    value={editingCourse.coverImageUrl ?? ''}
+                    onChange={(e) => setEditingCourse({ ...editingCourse, coverImageUrl: e.target.value })}
+                    placeholder="https://... ou /assets/..."
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm"
+                  />
                 </div>
                 <div className="sm:col-span-3">
                   <label className="block font-medium mb-1">Description courte *</label>
@@ -330,8 +377,12 @@ export const SuperAdminOperations: React.FC<{
                   />
                 </div>
               </div>
-              <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2 text-xs font-semibold text-white">
-                Enregistrer la formation
+              <button
+                type="submit"
+                disabled={courseSaving}
+                className="rounded-lg bg-blue-700 px-5 py-2 text-xs font-semibold text-white disabled:opacity-60"
+              >
+                {courseSaving ? 'Enregistrement...' : 'Enregistrer la formation'}
               </button>
             </form>
           )}
@@ -360,31 +411,44 @@ export const SuperAdminOperations: React.FC<{
                       </td>
                       <td className="p-3.5 font-mono tabular-nums">{enrolled}/{c.maxSeats}</td>
                       <td className="p-3.5">
-                        <StatusText status={c.status} tone={getStatusTone(c.status)} />
+                        <StatusText status={COURSE_STATUS_LABELS[c.status] ?? c.status} tone={getStatusTone(c.status)} />
                       </td>
                       <td className="p-3.5 text-right space-x-2 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => setEditingCourse(c)}
+                          onClick={() => {
+                            setCourseFormError(null);
+                            setEditingCourse(c);
+                          }}
                           className="text-xs font-semibold text-blue-600 hover:underline"
                         >
                           Éditer
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            saveCourse({
-                              ...c,
-                              status: c.status === 'published' ? 'draft' : 'published',
-                            })
-                          }
+                          onClick={async () => {
+                            const nextStatus: CourseStatus = c.status === 'published' ? 'suspended' : 'published';
+                            const res = await updateCourseStatus(c.id, nextStatus);
+                            setFeedback(
+                              res.ok
+                                ? { ok: true, text: `Statut mis à jour : ${COURSE_STATUS_LABELS[nextStatus]}.` }
+                                : { ok: false, text: res.error ?? 'Erreur de mise à jour du statut.' }
+                            );
+                          }}
                           className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:underline"
                         >
-                          {c.status === 'published' ? 'Dépublier' : 'Publier'}
+                          {c.status === 'published' ? 'Suspendre' : 'Publier'}
                         </button>
                         <button
                           type="button"
-                          onClick={() => archiveCourse(c.id)}
+                          onClick={async () => {
+                            const res = await archiveCourse(c.id);
+                            setFeedback(
+                              res.ok
+                                ? { ok: true, text: `Formation « ${c.title} » archivée.` }
+                                : { ok: false, text: res.error ?? 'Impossible d’archiver.' }
+                            );
+                          }}
                           className="text-xs text-rose-600 hover:underline"
                         >
                           Archiver
@@ -404,13 +468,17 @@ export const SuperAdminOperations: React.FC<{
         <div className="space-y-6">
           <h1 className="font-display text-2xl font-bold">Catégories de formation</h1>
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
               if (!catName.trim()) return;
-              saveCategory({ name: catName.trim(), description: catDesc.trim() });
+              const res = await saveCategory({ name: catName.trim(), description: catDesc.trim() });
+              if (!res.ok) {
+                setFeedback({ ok: false, text: res.error ?? 'Impossible d’ajouter la catégorie.' });
+                return;
+              }
               setCatName('');
               setCatDesc('');
-              setFeedback('Catégorie ajoutée.');
+              setFeedback({ ok: true, text: 'Catégorie ajoutée.' });
             }}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-wrap gap-3 items-end"
           >
@@ -446,7 +514,12 @@ export const SuperAdminOperations: React.FC<{
                     <td className="p-3.5 text-right">
                       <button
                         type="button"
-                        onClick={() => deleteCategory(cat.id)}
+                        onClick={async () => {
+                          const res = await deleteCategory(cat.id);
+                          if (!res.ok) {
+                            setFeedback({ ok: false, text: res.error ?? 'Impossible de supprimer.' });
+                          }
+                        }}
                         aria-label={`Supprimer ${cat.name}`}
                         className="text-rose-600 hover:underline text-xs inline-flex items-center gap-1"
                       >
@@ -479,25 +552,25 @@ export const SuperAdminOperations: React.FC<{
           </div>
 
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              const res = addStudentManual({
+              const res = await addStudentManual({
                 firstName: stuFirst,
                 lastName: stuLast,
                 email: stuEmail,
                 phone: stuPhone,
                 city: stuCity,
                 educationLevel: 'Secondaire',
-                courseId: stuCourse,
+                courseId: stuCourse || undefined,
               });
               if (res.ok) {
-                setFeedback(`Étudiant ${res.student?.studentCode} ajouté.`);
+                setFeedback({ ok: true, text: `Étudiant ${res.student?.studentCode} ajouté.` });
                 setStuFirst('');
                 setStuLast('');
                 setStuEmail('');
                 setStuPhone('');
               } else {
-                setFeedback(res.error ?? 'Erreur');
+                setFeedback({ ok: false, text: res.error ?? 'Erreur lors de l’ajout.' });
               }
             }}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end text-xs"
@@ -521,6 +594,7 @@ export const SuperAdminOperations: React.FC<{
             <div>
               <label className="block font-medium mb-1">Formation</label>
               <select value={stuCourse} onChange={(e) => setStuCourse(e.target.value)} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5">
+                <option value="">Aucune</option>
                 {db.courses.map((c) => (
                   <option key={c.id} value={c.id}>{c.title}</option>
                 ))}
@@ -563,7 +637,10 @@ export const SuperAdminOperations: React.FC<{
                           <select
                             aria-label={`Changer le statut de ${s.firstName}`}
                             value={s.status}
-                            onChange={(e) => updateStudentStatus(s.id, e.target.value as StudentStatus)}
+                            onChange={async (e) => {
+                              const res = await updateStudentStatus(s.id, e.target.value as StudentStatus);
+                              if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Erreur.' });
+                            }}
                             className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs"
                           >
                             {['Nouveau', 'En attente de validation', 'En attente de paiement', 'Inscrit', 'Actif', 'Suspendu', 'Diplômé', 'Archivé'].map((st) => (
@@ -572,10 +649,15 @@ export const SuperAdminOperations: React.FC<{
                           </select>
                           <button
                             type="button"
-                            onClick={() => {
-                              if (db.courses[0]) {
-                                assignCourseToStudent(s.id, db.courses[0].id, true);
-                                setFeedback(`Formation attribuée à ${s.firstName} ${s.lastName}.`);
+                            onClick={async () => {
+                              const targetCourse = stuCourse || db.courses[0]?.id;
+                              if (targetCourse) {
+                                const res = await assignCourseToStudent(s.id, targetCourse, true);
+                                setFeedback(
+                                  res.ok
+                                    ? { ok: true, text: `Formation attribuée à ${s.firstName} ${s.lastName}.` }
+                                    : { ok: false, text: res.error ?? 'Erreur lors de l’affectation.' }
+                                );
                               }
                             }}
                             className="text-xs font-medium text-blue-600 hover:underline"
@@ -618,14 +700,14 @@ export const SuperAdminOperations: React.FC<{
                 password: instPass,
               });
               if (res.ok) {
-                setFeedback('Compte formateur créé.');
+                setFeedback({ ok: true, text: 'Compte formateur créé.' });
                 setInstName('');
                 setInstEmail('');
                 setInstPhone('');
                 setInstTitle('');
                 setInstPass('');
               } else {
-                setFeedback(res.error ?? 'Erreur');
+                setFeedback({ ok: false, text: res.error ?? 'Erreur' });
               }
             }}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-6 gap-3 items-end text-xs"
@@ -669,10 +751,14 @@ export const SuperAdminOperations: React.FC<{
                 <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2 text-xs">
                   <span>Affecter une formation :</span>
                   <select
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       if (e.target.value) {
-                        assignInstructorToCourse(e.target.value, inst.id);
-                        setFeedback(`${inst.fullName} affecté à la formation.`);
+                        const res = await assignInstructorToCourse(e.target.value, inst.id);
+                        setFeedback(
+                          res.ok
+                            ? { ok: true, text: `${inst.fullName} affecté à la formation.` }
+                            : { ok: false, text: res.error ?? 'Erreur lors de l’affectation.' }
+                        );
                       }
                     }}
                     className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1"
@@ -716,7 +802,7 @@ export const SuperAdminOperations: React.FC<{
                       </td>
                       <td className="p-3.5 text-xs">{crs?.title ?? e.courseId}</td>
                       <td className="p-3.5 font-mono text-xs tabular-nums">
-                        {formatMoney(e.totalPaid, crs?.currency)} / {formatMoney(e.totalDue, crs?.currency)}
+                        {formatMoney(e.totalPaid, e.currencySnapshot ?? crs?.currency)} / {formatMoney(e.totalDue, e.currencySnapshot ?? crs?.currency)}
                       </td>
                       <td className="p-3.5">
                         <StatusText status={e.status} tone={getStatusTone(e.status)} />
@@ -724,7 +810,14 @@ export const SuperAdminOperations: React.FC<{
                       <td className="p-3.5 text-right space-x-2 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => validateEnrollment(e.id, !e.accessGranted)}
+                          onClick={async () => {
+                            const res = await validateEnrollment(e.id, !e.accessGranted);
+                            setFeedback(
+                              res.ok
+                                ? { ok: true, text: !e.accessGranted ? 'Inscription validée et accès LMS ouvert.' : 'Accès LMS suspendu.' }
+                                : { ok: false, text: res.error ?? 'Erreur lors de la mise à jour.' }
+                            );
+                          }}
                           className={`rounded-lg px-3 py-1.5 text-xs font-semibold text-white ${
                             e.accessGranted ? 'bg-slate-700' : 'bg-emerald-700 hover:bg-emerald-600'
                           }`}
@@ -766,10 +859,15 @@ export const SuperAdminOperations: React.FC<{
               />
               <button
                 type="button"
-                onClick={() => {
-                  refusePayment(refuseTargetId, refuseReason || 'Référence invalide');
+                onClick={async () => {
+                  const res = await refusePayment(refuseTargetId, refuseReason || 'Référence invalide');
+                  if (!res.ok) {
+                    setFeedback({ ok: false, text: res.error ?? 'Impossible de refuser le paiement.' });
+                    return;
+                  }
                   setRefuseTargetId(null);
                   setRefuseReason('');
+                  setFeedback({ ok: true, text: 'Paiement refusé.' });
                 }}
                 className="rounded bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white"
               >
@@ -816,7 +914,14 @@ export const SuperAdminOperations: React.FC<{
                           <>
                             <button
                               type="button"
-                              onClick={() => validatePayment(p.id)}
+                              onClick={async () => {
+                                const res = await validatePayment(p.id);
+                                setFeedback(
+                                  res.ok
+                                    ? { ok: true, text: `Paiement ${p.reference} validé et accès activé.` }
+                                    : { ok: false, text: res.error ?? 'Validation impossible.' }
+                                );
+                              }}
                               className="inline-flex items-center gap-1 rounded bg-emerald-700 px-2.5 py-1 text-xs font-semibold text-white"
                             >
                               <Check className="w-3 h-3" /> Valider
@@ -833,7 +938,14 @@ export const SuperAdminOperations: React.FC<{
                         {p.status === 'Validé' && (
                           <button
                             type="button"
-                            onClick={() => refundPayment(p.id)}
+                            onClick={async () => {
+                              const res = await refundPayment(p.id);
+                              setFeedback(
+                                res.ok
+                                  ? { ok: true, text: `Paiement ${p.reference} marqué remboursé.` }
+                                  : { ok: false, text: res.error ?? 'Remboursement impossible.' }
+                              );
+                            }}
                             className="text-xs text-amber-600 hover:underline"
                           >
                             Rembourser
@@ -873,14 +985,20 @@ export const SuperAdminOperations: React.FC<{
                         <input
                           type="checkbox"
                           checked={m.isEnabled}
-                          onChange={(e) => savePaymentMethod({ ...m, isEnabled: e.target.checked })}
+                          onChange={async (e) => {
+                            const res = await savePaymentMethod({ ...m, isEnabled: e.target.checked });
+                            if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Erreur sauvegarde moyen de paiement.' });
+                          }}
                         />
                         <span>Activé</span>
                       </label>
                     </div>
                     <input
                       value={m.accountNumber}
-                      onChange={(e) => savePaymentMethod({ ...m, accountNumber: e.target.value })}
+                      onChange={async (e) => {
+                        const res = await savePaymentMethod({ ...m, accountNumber: e.target.value });
+                        if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Erreur sauvegarde numéro.' });
+                      }}
                       className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1 font-mono"
                     />
                   </div>
@@ -890,18 +1008,22 @@ export const SuperAdminOperations: React.FC<{
 
             <div className="space-y-6">
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   if (!discCode.trim()) return;
-                  saveDiscountCode({
+                  const res = await saveDiscountCode({
                     code: discCode.trim(),
                     description: `Réduction ${discValue}%`,
                     discountType: 'percentage',
                     value: discValue,
                     isActive: true,
                   });
+                  if (!res.ok) {
+                    setFeedback({ ok: false, text: res.error ?? 'Impossible de créer le code promo.' });
+                    return;
+                  }
                   setDiscCode('');
-                  setFeedback('Code promotionnel créé.');
+                  setFeedback({ ok: true, text: 'Code promotionnel créé.' });
                 }}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3"
               >
@@ -922,16 +1044,20 @@ export const SuperAdminOperations: React.FC<{
               </form>
 
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
                   if (!schStudentId) return;
-                  grantScholarship({
+                  const res = await grantScholarship({
                     studentId: schStudentId,
                     title: schTitle,
                     coverageType: 'fixed',
                     coverageValue: schAmount,
                   });
-                  setFeedback('Bourse / exonération accordée.');
+                  setFeedback(
+                    res.ok
+                      ? { ok: true, text: 'Bourse / exonération accordée.' }
+                      : { ok: false, text: res.error ?? 'Impossible d’attribuer la bourse.' }
+                  );
                 }}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 text-xs"
               >
@@ -949,6 +1075,56 @@ export const SuperAdminOperations: React.FC<{
               </form>
             </div>
           </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
+            <h2 className="font-display text-base font-bold">Historique des modifications tarifaires</h2>
+            {db.priceHistory.length === 0 ? (
+              <p className="text-xs text-slate-500">Aucune modification tarifaire enregistrée pour le moment.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <th className="py-2 pr-3">Formation</th>
+                      <th className="py-2 pr-3">Tarif normal</th>
+                      <th className="py-2 pr-3">Promo</th>
+                      <th className="py-2 pr-3">Inscription</th>
+                      <th className="py-2 pr-3">Modifié par</th>
+                      <th className="py-2">Date</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {db.priceHistory.slice(0, 30).map((ph) => {
+                      const crs = db.courses.find((c) => c.id === ph.courseId);
+                      return (
+                        <tr key={ph.id}>
+                          <td className="py-2 pr-3 font-medium">{crs?.title ?? ph.courseId}</td>
+                          <td className="py-2 pr-3 font-mono tabular-nums">
+                            {typeof ph.previousPriceNormal === 'number'
+                              ? `${formatMoney(ph.previousPriceNormal, ph.currency)} → `
+                              : ''}
+                            {formatMoney(ph.newPriceNormal, ph.currency)}
+                          </td>
+                          <td className="py-2 pr-3 font-mono tabular-nums">
+                            {typeof ph.newPricePromo === 'number'
+                              ? formatMoney(ph.newPricePromo, ph.currency)
+                              : '—'}
+                          </td>
+                          <td className="py-2 pr-3 font-mono tabular-nums">
+                            {formatMoney(ph.newRegistrationFee, ph.currency)}
+                          </td>
+                          <td className="py-2 pr-3 text-slate-500">{ph.changedByEmail ?? 'Direction'}</td>
+                          <td className="py-2 font-mono text-slate-400">
+                            {new Date(ph.changedAt).toLocaleString('fr-FR')}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -957,13 +1133,17 @@ export const SuperAdminOperations: React.FC<{
         <div className="space-y-6">
           <h1 className="font-display text-2xl font-bold">Examens &amp; Évaluations</h1>
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              if (!exTitle.trim() || !exQuestionPrompt.trim()) return;
-              const id = `ex-${Date.now().toString(36)}`;
-              saveExam({
+              const targetCourseId = exCourseId || db.courses[0]?.id;
+              if (!targetCourseId || !exTitle.trim() || !exQuestionPrompt.trim()) {
+                setFeedback({ ok: false, text: 'Sélectionnez une formation et renseignez l’examen.' });
+                return;
+              }
+              const id = crypto.randomUUID();
+              const res = await saveExam({
                 id,
-                courseId: exCourseId,
+                courseId: targetCourseId,
                 title: exTitle.trim(),
                 description: 'Évaluation officielle CPA',
                 durationMinutes: exDuration,
@@ -972,7 +1152,7 @@ export const SuperAdminOperations: React.FC<{
                 isPublished: true,
                 questions: [
                   {
-                    id: `q-${Date.now()}`,
+                    id: crypto.randomUUID(),
                     examId: id,
                     questionType: 'single_choice',
                     prompt: exQuestionPrompt.trim(),
@@ -983,9 +1163,15 @@ export const SuperAdminOperations: React.FC<{
                   },
                 ],
               });
+              if (!res.ok) {
+                setFeedback({ ok: false, text: res.error ?? 'Impossible de publier l’examen.' });
+                return;
+              }
               setExTitle('');
               setExQuestionPrompt('');
-              setFeedback('Nouvel examen publié.');
+              setExOptionA('');
+              setExOptionB('');
+              setFeedback({ ok: true, text: 'Nouvel examen publié.' });
             }}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs"
           >
@@ -1043,17 +1229,26 @@ export const SuperAdminOperations: React.FC<{
                         <button type="button" onClick={() => setCertModalId(existing.id)} className="text-blue-600 font-semibold hover:underline">
                           Voir {existing.certificateNumber}
                         </button>
-                        <button type="button" onClick={() => revokeCertificate(existing.id)} className="text-rose-600 hover:underline">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await revokeCertificate(existing.id);
+                            if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Révocation impossible.' });
+                          }}
+                          className="text-rose-600 hover:underline"
+                        >
                           Révoquer
                         </button>
                       </div>
                     ) : (
                       <button
                         type="button"
-                        onClick={() => {
-                          const res = issueCertificate(st.id, crs.id, true);
+                        onClick={async () => {
+                          const res = await issueCertificate(st.id, crs.id, true);
                           if (res.ok && res.certificate) {
-                            setFeedback(`Certificat ${res.certificate.certificateNumber} délivré.`);
+                            setFeedback({ ok: true, text: `Certificat ${res.certificate.certificateNumber} délivré.` });
+                          } else {
+                            setFeedback({ ok: false, text: res.error ?? 'Impossible de délivrer le certificat.' });
                           }
                         }}
                         className="inline-flex items-center gap-1 rounded bg-slate-900 dark:bg-blue-700 px-3 py-1.5 font-semibold text-white"

@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { BookOpen, Download, Mail, MapPin, Phone, WifiOff } from 'lucide-react';
-import { resolveAppAssetUrl, useOnlineStatus, usePWAInstall } from '../lib/pwa';
+import { BookOpen, Download, Mail, MapPin, Phone, RefreshCw, WifiOff } from 'lucide-react';
+import { resolveAppAssetUrl, useAppUpdateStatus, useOnlineStatus, usePWAInstall } from '../lib/pwa';
 import { formatTelHref, sanitizeMapUrl } from '../lib/domainRules';
+import { useCpa } from '../lib/cpaStore';
 import type { SiteSettings } from '../types/cpa';
 
 export const CpaLogoMark: React.FC<{ dark?: boolean; label?: string }> = ({
@@ -155,10 +156,22 @@ export function getStatusTone(status: string): 'success' | 'warning' | 'danger' 
   if (['Validé', 'Actif', 'Inscrit', 'Diplômé', 'published', 'valid', 'approved', 'resolved'].includes(status)) {
     return 'success';
   }
-  if (['En attente', 'En attente de validation', 'En attente de paiement', 'Nouveau', 'pending_review', 'pending', 'draft', 'in_progress'].includes(status)) {
+  if (
+    [
+      'En attente',
+      'En attente de validation',
+      'En attente de paiement',
+      'Nouveau',
+      'pending_review',
+      'pending',
+      'preparing',
+      'draft',
+      'in_progress',
+    ].includes(status)
+  ) {
     return 'warning';
   }
-  if (['Refusé', 'Suspendu', 'Archivé', 'Annulé', 'revoked', 'rejected', 'Remboursé'].includes(status)) {
+  if (['Refusé', 'Suspendu', 'Archivé', 'Annulé', 'revoked', 'rejected', 'Remboursé', 'suspended', 'archived'].includes(status)) {
     return 'danger';
   }
   return 'neutral';
@@ -221,11 +234,33 @@ export const PWAInstallButton: React.FC = () => {
 
 export const OfflineBanner: React.FC = () => {
   const isOnline = useOnlineStatus();
-  if (isOnline) return null;
+  const { pendingOfflineCount } = useCpa();
+  const { updateAvailable, applyAppUpdate } = useAppUpdateStatus();
+
+  if (isOnline && !updateAvailable) return null;
+
   return (
-    <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg no-print">
-      <WifiOff className="w-3.5 h-3.5" aria-hidden="true" />
-      Mode hors ligne — Données locales actives
+    <div className="fixed bottom-4 left-4 z-50 flex flex-col gap-2 no-print">
+      {!isOnline && (
+        <div className="flex items-center gap-2 rounded-lg bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg">
+          <WifiOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {pendingOfflineCount > 0
+              ? `Mode hors ligne — ${pendingOfflineCount} action(s) pédagogique(s) en attente`
+              : 'Mode hors ligne — Modifications sensibles désactivées'}
+          </span>
+        </div>
+      )}
+      {updateAvailable && (
+        <button
+          type="button"
+          onClick={() => applyAppUpdate()}
+          className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white shadow-lg hover:bg-blue-800 transition-colors"
+        >
+          <RefreshCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+          Nouvelle version disponible · Mettre à jour
+        </button>
+      )}
     </div>
   );
 };

@@ -2,6 +2,7 @@ import type {
   Certificate,
   Course,
   CourseModule,
+  CourseStatus,
   DiscountCode,
   Enrollment,
   Exam,
@@ -9,12 +10,171 @@ import type {
   ExamAttempt,
   Lesson,
   LessonProgress,
+  OfflineAllowedActionType,
   Payment,
   RoleConfig,
   Scholarship,
   Student,
   UserRole,
 } from '../types/cpa';
+
+export const COURSE_STATUS_LABELS: Record<CourseStatus, string> = {
+  published: 'Publiée',
+  preparing: 'En préparation',
+  draft: 'Brouillon',
+  suspended: 'Suspendue',
+  archived: 'Archivée',
+};
+
+/**
+ * Valide les champs obligatoires avant la publication officielle d'une formation
+ */
+export function validateCourseForPublishing(course: Partial<Course>): {
+  valid: boolean;
+  errors: string[];
+} {
+  const errors: string[] = [];
+  if (!course.title || course.title.trim().length < 3) {
+    errors.push('Le titre de la formation est obligatoire (minimum 3 caractères).');
+  }
+  if (!course.code || course.code.trim().length < 2) {
+    errors.push('Le code de la formation est obligatoire.');
+  }
+  if (!course.categoryId || !course.categoryId.trim()) {
+    errors.push('La catégorie de la formation est obligatoire.');
+  }
+  if (!course.shortDescription || course.shortDescription.trim().length < 5) {
+    errors.push('La description courte est obligatoire (minimum 5 caractères).');
+  }
+  if (typeof course.durationHours !== 'number' || !Number.isFinite(course.durationHours) || course.durationHours <= 0) {
+    errors.push('La durée en heures doit être supérieure à 0.');
+  }
+  if (!course.durationLabel || !course.durationLabel.trim()) {
+    errors.push('Le libellé de durée est obligatoire.');
+  }
+  if (typeof course.priceNormal !== 'number' || !Number.isFinite(course.priceNormal) || course.priceNormal < 0) {
+    errors.push('Le tarif normal doit être un nombre positif ou nul.');
+  }
+  if (
+    typeof course.pricePromo === 'number' &&
+    (course.pricePromo < 0 || (typeof course.priceNormal === 'number' && course.pricePromo > course.priceNormal))
+  ) {
+    errors.push('Le tarif promotionnel doit être compris entre 0 et le tarif normal.');
+  }
+  if (
+    typeof course.registrationFee !== 'number' ||
+    !Number.isFinite(course.registrationFee) ||
+    course.registrationFee < 0
+  ) {
+    errors.push('Les frais d’inscription doivent être positifs ou nuls.');
+  }
+  if (course.coverImageUrl && course.coverImageUrl.trim()) {
+    const img = course.coverImageUrl.trim();
+    if (!/^(\/|https?:\/\/|data:image\/)/i.test(img)) {
+      errors.push('L’URL de l’image de couverture doit commencer par / ou https://.');
+    }
+  }
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Vérifie si une formation accepte de nouvelles inscriptions
+ */
+export function canEnrollInCourse(course: Course | undefined): {
+  allowed: boolean;
+  reason?: string;
+} {
+  if (!course) {
+    return { allowed: false, reason: 'Formation introuvable.' };
+  }
+  if (course.status === 'published') {
+    return { allowed: true };
+  }
+  if (course.status === 'suspended') {
+    return {
+      allowed: false,
+      reason: 'Cette formation est temporairement suspendue et n’accepte pas de nouvelles inscriptions.',
+    };
+  }
+  if (course.status === 'preparing') {
+    return {
+      allowed: false,
+      reason: 'Cette formation est en cours de préparation et sera bientôt ouverte aux inscriptions.',
+    };
+  }
+  if (course.status === 'archived') {
+    return {
+      allowed: false,
+      reason: 'Cette formation est archivée et n’accepte plus d’inscriptions.',
+    };
+  }
+  return {
+    allowed: false,
+    reason: 'Cette formation n’est pas encore publiée.',
+  };
+}
+
+/**
+ * Gèle les tarifs appliqués au moment exact de l'inscription afin qu'une mise à jour tarifaire
+ * ultérieure n'altère jamais les inscriptions validées existantes.
+ */
+export function createEnrollmentPriceSnapshot(
+  course: Course,
+  summary: ReturnType<typeof computeFinancialSummary>
+): Pick<
+  Enrollment,
+  | 'totalDue'
+  | 'discountAmount'
+  | 'scholarshipAmount'
+  | 'priceSnapshotNormal'
+  | 'priceSnapshotPromo'
+  | 'registrationFeeSnapshot'
+  | 'currencySnapshot'
+> {
+  const isPromoApplied =
+    typeof course.pricePromo === 'number' &&
+    course.pricePromo >= 0 &&
+    course.pricePromo < course.priceNormal &&
+    summary.tuitionBase === course.pricePromo;
+  return {
+    totalDue: summary.tuitionBase + summary.registrationFee,
+    discountAmount: summary.discountAmount,
+    scholarshipAmount: summary.scholarshipAmount,
+    priceSnapshotNormal: course.priceNormal,
+    priceSnapshotPromo: isPromoApplied ? course.pricePromo : undefined,
+    registrationFeeSnapshot: course.registrationFee,
+    currencySnapshot: course.currency,
+  };
+}
+
+const OFFLINE_ALLOWED_ACTIONS = new Set<OfflineAllowedActionType>([
+  'lesson_progress_toggle',
+  'lesson_notes_update',
+]);
+
+/**
+ * Seules les actions pédagogiques non sensibles de l'étudiant sont autorisées en file hors ligne.
+ * Les validations de paiement, changements de rôle ou publications restent strictement en ligne.
+ */
+export function isActionAllowedOffline(actionType: string): actionType is OfflineAllowedActionType {
+  return OFFLINE_ALLOWED_ACTIONS.has(actionType as OfflineAllowedActionType);
+}
+
+/**
+ * Résolution de conflit par horodatage serveur vs local
+ */
+export function resolveSyncConflict(params: {
+  localUpdatedAt: string;
+  remoteUpdatedAt?: string | null;
+}): 'keep_local' | 'keep_remote' {
+  const { localUpdatedAt, remoteUpdatedAt } = params;
+  if (!remoteUpdatedAt) return 'keep_local';
+  const localTs = Date.parse(localUpdatedAt);
+  const remoteTs = Date.parse(remoteUpdatedAt);
+  if (!Number.isFinite(remoteTs)) return 'keep_local';
+  if (!Number.isFinite(localTs)) return 'keep_remote';
+  return remoteTs > localTs ? 'keep_remote' : 'keep_local';
+}
 
 /**
  * Génère le prochain matricule étudiant unique au format CPA-YYYY-NNNNNN
@@ -474,7 +634,8 @@ export function computeSuperAdminMetrics(params: {
     suspendedStudents: students.filter((s) => s.status === 'Suspendu').length,
     totalCourses: courses.length,
     publishedCourses: courses.filter((c) => c.status === 'published').length,
-    draftCourses: courses.filter((c) => c.status === 'draft').length,
+    draftCourses: courses.filter((c) => c.status === 'draft' || c.status === 'preparing').length,
+    suspendedCourses: courses.filter((c) => c.status === 'suspended').length,
     totalInstructors: instructorsCount,
     pendingEnrollments: pEnrollments.filter((e) =>
       ['Nouveau', 'En attente de validation', 'En attente de paiement'].includes(e.status)

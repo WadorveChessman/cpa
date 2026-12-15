@@ -4,11 +4,28 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 
+function sanitizeBasePath(rawBase?: string): string {
+  const trimmed = (rawBase || '').trim();
+  if (!trimmed || /^https?:\/\//i.test(trimmed)) {
+    return '/';
+  }
+  const withLeading = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
+}
+
 export default defineConfig(() => {
-  const rawBase = process.env.VITE_BASE_PATH || '/';
-  const base = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const base = sanitizeBasePath(process.env.VITE_BASE_PATH);
+  const buildVersion =
+    process.env.CPA_BUILD_VERSION ||
+    `8.0.${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}`;
+
+  let resolvedOutDir = path.resolve(import.meta.dirname, 'dist');
+
   return {
     base,
+    define: {
+      __CPA_APP_VERSION__: JSON.stringify(buildVersion),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -18,17 +35,19 @@ export default defineConfig(() => {
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
+        configResolved(config): void {
+          resolvedOutDir = path.resolve(config.root, config.build.outDir);
+        },
         closeBundle(error?: Error): void {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
+          const distAssets = path.resolve(resolvedOutDir, 'src/assets');
+          if (fs.existsSync(resolvedOutDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
-          const dist404 = path.resolve(distDir, '404.html');
+          const dist404 = path.resolve(resolvedOutDir, '404.html');
           if (fs.existsSync(dist404)) {
             const segments = base.split('/').filter(Boolean).length;
             const html404 = fs.readFileSync(dist404, 'utf8').replace(
@@ -37,12 +56,19 @@ export default defineConfig(() => {
             );
             fs.writeFileSync(dist404, html404, 'utf8');
           }
+          const distSw = path.resolve(resolvedOutDir, 'sw.js');
+          if (fs.existsSync(distSw)) {
+            const swContent = fs
+              .readFileSync(distSw, 'utf8')
+              .replace(/__CPA_SW_VERSION__/g, buildVersion);
+            fs.writeFileSync(distSw, swContent, 'utf8');
+          }
         },
       },
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': import.meta.dirname,
       },
     },
     server: {

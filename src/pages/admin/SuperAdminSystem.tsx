@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldAlert, Trash2 } from 'lucide-react';
+import { Activity, Database, RefreshCw, ShieldAlert, Trash2, UploadCloud } from 'lucide-react';
 import { useCpa } from '../../lib/cpaStore';
+import { APP_VERSION } from '../../lib/pwa';
 import { ALL_PERMISSIONS } from '../../lib/seedData';
-import type { SiteSettings, UserRole } from '../../types/cpa';
+import type { SiteSettings, SupabaseDiagnosticReport, UserRole } from '../../types/cpa';
 
 export const SuperAdminSystem: React.FC<{
   section:
@@ -17,6 +18,17 @@ export const SuperAdminSystem: React.FC<{
   const {
     db,
     supabaseConnected,
+    supabaseProjectRef,
+    syncStatus,
+    lastSyncedAt,
+    lastSyncError,
+    realtimeConnected,
+    pendingOfflineCount,
+    legacyLocalSummary,
+    refreshAllData,
+    runSupabaseDiagnostics,
+    migrateLegacyLocalDataToSupabase,
+    dismissLegacyLocalData,
     sendAnnouncement,
     replySupportMessage,
     setTestimonialStatus,
@@ -29,7 +41,7 @@ export const SuperAdminSystem: React.FC<{
     purgeDemoData,
   } = useCpa();
 
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Notifications
   const [annTitle, setAnnTitle] = useState('');
@@ -49,8 +61,11 @@ export const SuperAdminSystem: React.FC<{
   const [admEmail, setAdmEmail] = useState('');
   const [admPass, setAdmPass] = useState('');
 
-  // Paramètres
+  // Paramètres & Diagnostic Supabase
   const [settingsDraft, setSettingsDraft] = useState<SiteSettings>(db.siteSettings);
+  const [diagReport, setDiagReport] = useState<SupabaseDiagnosticReport | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [migratingLegacy, setMigratingLegacy] = useState(false);
 
   useEffect(() => {
     setSettingsDraft(db.siteSettings);
@@ -62,8 +77,14 @@ export const SuperAdminSystem: React.FC<{
   return (
     <div className="space-y-6">
       {feedback && (
-        <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 px-4 py-3 text-xs text-blue-900 dark:text-blue-200">
-          {feedback}
+        <div
+          className={`rounded-lg border px-4 py-3 text-xs ${
+            feedback.ok
+              ? 'border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/50 text-blue-900 dark:text-blue-200'
+              : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/50 text-rose-900 dark:text-rose-200'
+          }`}
+        >
+          {feedback.text}
         </div>
       )}
 
@@ -71,12 +92,16 @@ export const SuperAdminSystem: React.FC<{
       {section === 'notifications' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              sendAnnouncement({ title: annTitle, body: annBody, targetRole: annTarget });
+              const res = await sendAnnouncement({ title: annTitle, body: annBody, targetRole: annTarget });
+              if (!res.ok) {
+                setFeedback({ ok: false, text: res.error ?? 'Impossible de diffuser l’annonce.' });
+                return;
+              }
               setAnnTitle('');
               setAnnBody('');
-              setFeedback('Annonce générale diffusée.');
+              setFeedback({ ok: true, text: 'Annonce générale diffusée.' });
             }}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4"
           >
@@ -135,7 +160,14 @@ export const SuperAdminSystem: React.FC<{
                       />
                       <button
                         type="button"
-                        onClick={() => replySupportMessage(msg.id, replyDrafts[msg.id] ?? 'Reçu')}
+                        onClick={async () => {
+                          const res = await replySupportMessage(msg.id, replyDrafts[msg.id] ?? 'Reçu');
+                          if (!res.ok) {
+                            setFeedback({ ok: false, text: res.error ?? 'Impossible d’envoyer la réponse.' });
+                          } else {
+                            setFeedback({ ok: true, text: 'Réponse enregistrée.' });
+                          }
+                        }}
                         className="rounded bg-blue-700 px-3 py-1.5 font-semibold text-white"
                       >
                         Répondre
@@ -165,8 +197,26 @@ export const SuperAdminSystem: React.FC<{
                   </div>
                   <p className="text-slate-600 dark:text-slate-400">« {t.quote} »</p>
                   <div className="flex gap-2">
-                    <button type="button" onClick={() => setTestimonialStatus(t.id, 'approved')} className="text-emerald-600 font-semibold">Approuver</button>
-                    <button type="button" onClick={() => setTestimonialStatus(t.id, 'rejected')} className="text-rose-600">Rejeter</button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await setTestimonialStatus(t.id, 'approved');
+                        if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Erreur.' });
+                      }}
+                      className="text-emerald-600 font-semibold"
+                    >
+                      Approuver
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await setTestimonialStatus(t.id, 'rejected');
+                        if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Erreur.' });
+                      }}
+                      className="text-rose-600"
+                    >
+                      Rejeter
+                    </button>
                   </div>
                 </div>
               ))}
@@ -174,9 +224,9 @@ export const SuperAdminSystem: React.FC<{
 
             <div className="space-y-6">
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  saveNews({
+                  const res = await saveNews({
                     title: newsTitle,
                     slug: newsTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
                     excerpt: newsExcerpt,
@@ -185,9 +235,13 @@ export const SuperAdminSystem: React.FC<{
                     isPublished: true,
                     publishedAt: new Date().toISOString().slice(0, 10),
                   });
+                  if (!res.ok) {
+                    setFeedback({ ok: false, text: res.error ?? 'Erreur publication actualité.' });
+                    return;
+                  }
                   setNewsTitle('');
                   setNewsExcerpt('');
-                  setFeedback('Actualité publiée sur la page d’accueil.');
+                  setFeedback({ ok: true, text: 'Actualité publiée sur la page d’accueil.' });
                 }}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 text-xs"
               >
@@ -198,17 +252,21 @@ export const SuperAdminSystem: React.FC<{
               </form>
 
               <form
-                onSubmit={(e) => {
+                onSubmit={async (e) => {
                   e.preventDefault();
-                  saveFaq({
+                  const res = await saveFaq({
                     question: faqQ,
                     answer: faqA,
                     displayOrder: db.faqs.length + 1,
                     isPublished: true,
                   });
+                  if (!res.ok) {
+                    setFeedback({ ok: false, text: res.error ?? 'Erreur ajout FAQ.' });
+                    return;
+                  }
                   setFaqQ('');
                   setFaqA('');
-                  setFeedback('Question fréquente ajoutée.');
+                  setFeedback({ ok: true, text: 'Question fréquente ajoutée.' });
                 }}
                 className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3 text-xs"
               >
@@ -238,13 +296,13 @@ export const SuperAdminSystem: React.FC<{
                 role: 'admin',
               });
               if (res.ok) {
-                setFeedback(`Compte administrateur créé pour ${admEmail}.`);
+                setFeedback({ ok: true, text: `Compte administrateur créé pour ${admEmail}.` });
                 setAdmFirst('');
                 setAdmLast('');
                 setAdmEmail('');
                 setAdmPass('');
               } else {
-                setFeedback(res.error ?? 'Erreur');
+                setFeedback({ ok: false, text: res.error ?? 'Erreur' });
               }
             }}
             className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-5 gap-3 items-end text-xs"
@@ -279,7 +337,10 @@ export const SuperAdminSystem: React.FC<{
                         ) : (
                           <select
                             value={u.role}
-                            onChange={(e) => updateUserRoleAndStatus(u.id, e.target.value as UserRole, u.isActive)}
+                            onChange={async (e) => {
+                              const res = await updateUserRoleAndStatus(u.id, e.target.value as UserRole, u.isActive);
+                              if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Impossible de modifier le rôle.' });
+                            }}
                             className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs"
                           >
                             <option value="admin">admin</option>
@@ -293,7 +354,10 @@ export const SuperAdminSystem: React.FC<{
                           type="checkbox"
                           disabled={isProtectedSuperAdmin}
                           checked={u.isActive}
-                          onChange={(e) => updateUserRoleAndStatus(u.id, u.role, e.target.checked)}
+                          onChange={async (e) => {
+                            const res = await updateUserRoleAndStatus(u.id, u.role, e.target.checked);
+                            if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Impossible de modifier le statut.' });
+                          }}
                         />
                       </td>
                     </tr>
@@ -341,7 +405,10 @@ export const SuperAdminSystem: React.FC<{
                             type="checkbox"
                             disabled={r.slug === 'super_admin'}
                             checked={checked}
-                            onChange={() => toggleRolePermission(r.slug, perm.code)}
+                            onChange={async () => {
+                              const res = await toggleRolePermission(r.slug, perm.code);
+                              if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Modification RBAC impossible.' });
+                            }}
                           />
                         </td>
                       );
@@ -371,9 +438,13 @@ export const SuperAdminSystem: React.FC<{
             </div>
             <button
               type="button"
-              onClick={() => {
-                purgeDemoData();
-                setFeedback('Données de démonstration purgées.');
+              onClick={async () => {
+                const res = await purgeDemoData();
+                setFeedback(
+                  res.ok
+                    ? { ok: true, text: 'Données de démonstration purgées.' }
+                    : { ok: false, text: res.error ?? 'Purge impossible.' }
+                );
               }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-amber-700 px-4 py-2 text-xs font-semibold text-white hover:bg-amber-600"
             >
@@ -456,79 +527,264 @@ export const SuperAdminSystem: React.FC<{
         </div>
       )}
 
-      {/* PARAMÈTRES GÉNÉRAUX */}
+      {/* PARAMÈTRES GÉNÉRAUX & DIAGNOSTIC SUPABASE */}
       {section === 'settings' && (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            saveSiteSettings(settingsDraft);
-            setFeedback('Coordonnées officielles et paramètres globaux enregistrés et appliqués à toute la plateforme.');
-          }}
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5 max-w-3xl"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h1 className="font-display text-2xl font-bold">Paramètres généraux de l’établissement</h1>
-              <p className="text-xs text-slate-500 mt-1">
-                Gestion centralisée des coordonnées officielles : toute modification s’applique au pied de page, aux pages publiques, à l’inscription et aux documents PDF.
-              </p>
+        <div className="space-y-6 max-w-4xl">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              const res = await saveSiteSettings(settingsDraft);
+              setFeedback(
+                res.ok
+                  ? {
+                      ok: true,
+                      text: 'Coordonnées officielles et paramètres globaux enregistrés dans Supabase et appliqués à toute la plateforme.',
+                    }
+                  : { ok: false, text: res.error ?? 'Impossible d’enregistrer les paramètres.' }
+              );
+            }}
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h1 className="font-display text-2xl font-bold">Paramètres généraux de l’établissement</h1>
+                <p className="text-xs text-slate-500 mt-1">
+                  Gestion centralisée des coordonnées officielles : toute modification s’applique au pied de page, aux pages publiques, à l’inscription et aux documents PDF.
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-500">
+                Backend : {supabaseConnected ? `Supabase Connecté (${supabaseProjectRef})` : 'Base locale navigateur'}
+              </span>
             </div>
-            <span className="font-mono text-xs text-slate-500">
-              Backend : {supabaseConnected ? 'Supabase Connecté' : 'Base locale navigateur'}
-            </span>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-            <div>
-              <label htmlFor="set-inst-name" className="block font-medium mb-1">Nom officiel</label>
-              <input id="set-inst-name" required value={settingsDraft.institutionName} onChange={(e) => setSettingsDraft({ ...settingsDraft, institutionName: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+              <div>
+                <label htmlFor="set-inst-name" className="block font-medium mb-1">Nom officiel</label>
+                <input id="set-inst-name" required value={settingsDraft.institutionName} onChange={(e) => setSettingsDraft({ ...settingsDraft, institutionName: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label htmlFor="set-slogan" className="block font-medium mb-1">Slogan</label>
+                <input id="set-slogan" value={settingsDraft.slogan} onChange={(e) => setSettingsDraft({ ...settingsDraft, slogan: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label htmlFor="set-phone-1" className="block font-medium mb-1">Téléphone 1</label>
+                <input id="set-phone-1" required value={settingsDraft.phone} onChange={(e) => setSettingsDraft({ ...settingsDraft, phone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono" />
+              </div>
+              <div>
+                <label htmlFor="set-phone-2" className="block font-medium mb-1">Téléphone 2</label>
+                <input id="set-phone-2" value={settingsDraft.secondaryPhone ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, secondaryPhone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono" />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="set-address" className="block font-medium mb-1">Adresse officielle</label>
+                <input id="set-address" required value={settingsDraft.address} onChange={(e) => setSettingsDraft({ ...settingsDraft, address: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label htmlFor="set-map-url" className="block font-medium mb-1">Lien cartographique (URL HTTPS, optionnel)</label>
+                <input id="set-map-url" type="url" placeholder="https://maps.google.com/..." value={settingsDraft.mapUrl ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, mapUrl: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label htmlFor="set-email" className="block font-medium mb-1">E-mail officiel (optionnel)</label>
+                <input id="set-email" type="email" placeholder="Laisser vide si non configuré" value={settingsDraft.email} onChange={(e) => setSettingsDraft({ ...settingsDraft, email: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label htmlFor="set-currency" className="block font-medium mb-1">Devise principale</label>
+                <select id="set-currency" value={settingsDraft.defaultCurrency} onChange={(e) => setSettingsDraft({ ...settingsDraft, defaultCurrency: e.target.value as SiteSettings['defaultCurrency'] })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
+                  <option value="HTG">HTG (Gourde haïtienne)</option>
+                  <option value="USD">USD (Dollar US)</option>
+                  <option value="EUR">EUR (Euro)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="set-signatory" className="block font-medium mb-1">Signataire des certificats</label>
+                <input id="set-signatory" value={settingsDraft.certificateSignatory} onChange={(e) => setSettingsDraft({ ...settingsDraft, certificateSignatory: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
+              <div className="sm:col-span-2">
+                <label htmlFor="set-hero" className="block font-medium mb-1">Titre Hero page d’accueil</label>
+                <input id="set-hero" value={settingsDraft.heroTitle} onChange={(e) => setSettingsDraft({ ...settingsDraft, heroTitle: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              </div>
             </div>
-            <div>
-              <label htmlFor="set-slogan" className="block font-medium mb-1">Slogan</label>
-              <input id="set-slogan" value={settingsDraft.slogan} onChange={(e) => setSettingsDraft({ ...settingsDraft, slogan: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label htmlFor="set-phone-1" className="block font-medium mb-1">Téléphone 1</label>
-              <input id="set-phone-1" required value={settingsDraft.phone} onChange={(e) => setSettingsDraft({ ...settingsDraft, phone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono" />
-            </div>
-            <div>
-              <label htmlFor="set-phone-2" className="block font-medium mb-1">Téléphone 2</label>
-              <input id="set-phone-2" value={settingsDraft.secondaryPhone ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, secondaryPhone: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm font-mono" />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="set-address" className="block font-medium mb-1">Adresse officielle</label>
-              <input id="set-address" required value={settingsDraft.address} onChange={(e) => setSettingsDraft({ ...settingsDraft, address: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label htmlFor="set-map-url" className="block font-medium mb-1">Lien cartographique (URL HTTPS, optionnel)</label>
-              <input id="set-map-url" type="url" placeholder="https://maps.google.com/..." value={settingsDraft.mapUrl ?? ''} onChange={(e) => setSettingsDraft({ ...settingsDraft, mapUrl: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label htmlFor="set-email" className="block font-medium mb-1">E-mail officiel (optionnel)</label>
-              <input id="set-email" type="email" placeholder="Laisser vide si non configuré" value={settingsDraft.email} onChange={(e) => setSettingsDraft({ ...settingsDraft, email: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
-            </div>
-            <div>
-              <label htmlFor="set-currency" className="block font-medium mb-1">Devise principale</label>
-              <select id="set-currency" value={settingsDraft.defaultCurrency} onChange={(e) => setSettingsDraft({ ...settingsDraft, defaultCurrency: e.target.value as SiteSettings['defaultCurrency'] })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
-                <option value="HTG">HTG (Gourde haïtienne)</option>
-                <option value="USD">USD (Dollar US)</option>
-                <option value="EUR">EUR (Euro)</option>
-              </select>
-            </div>
-            <div>
-              <label htmlFor="set-signatory" className="block font-medium mb-1">Signataire des certificats</label>
-              <input id="set-signatory" value={settingsDraft.certificateSignatory} onChange={(e) => setSettingsDraft({ ...settingsDraft, certificateSignatory: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
-            </div>
-            <div className="sm:col-span-2">
-              <label htmlFor="set-hero" className="block font-medium mb-1">Titre Hero page d’accueil</label>
-              <input id="set-hero" value={settingsDraft.heroTitle} onChange={(e) => setSettingsDraft({ ...settingsDraft, heroTitle: e.target.value })} className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
-            </div>
-          </div>
 
-          <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white">
-            Enregistrer les paramètres
-          </button>
-        </form>
+            <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white">
+              Enregistrer les paramètres
+            </button>
+          </form>
+
+          {/* Diagnostic & Synchronisation Supabase */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-lg font-bold flex items-center gap-2">
+                  <Database className="w-4 h-4 text-blue-600" />
+                  Diagnostic &amp; Synchronisation Supabase (Multi-appareils)
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  Vérifie que téléphone et ordinateur interrogent la même base centrale, l’état Realtime et les droits RLS sur chaque table.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => refreshAllData('admin-settings-diagnostic')}
+                  disabled={syncStatus === 'syncing'}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+                  Actualiser depuis Supabase
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setDiagLoading(true);
+                    const report = await runSupabaseDiagnostics();
+                    setDiagReport(report);
+                    setDiagLoading(false);
+                  }}
+                  disabled={diagLoading}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  {diagLoading ? 'Analyse en cours...' : 'Exécuter diagnostic Supabase'}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-slate-500">Projet Supabase</p>
+                <p className="font-mono font-semibold mt-0.5">{supabaseProjectRef || 'Non configuré'}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-slate-500">Version App</p>
+                <p className="font-mono font-semibold mt-0.5">{APP_VERSION}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-slate-500">Realtime</p>
+                <p className={`font-semibold mt-0.5 ${realtimeConnected ? 'text-emerald-600' : 'text-amber-600'}`}>
+                  {realtimeConnected ? 'Connecté' : 'Veille / Polling'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-slate-500">État Sync</p>
+                <p className="font-mono font-semibold mt-0.5">{syncStatus}</p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-slate-500">Dernière synchro</p>
+                <p className="font-mono font-semibold mt-0.5">
+                  {lastSyncedAt ? new Date(lastSyncedAt).toLocaleTimeString('fr-FR') : '—'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
+                <p className="text-slate-500">File hors ligne</p>
+                <p className="font-mono font-semibold mt-0.5">{pendingOfflineCount}</p>
+              </div>
+            </div>
+
+            {lastSyncError && (
+              <div className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-200">
+                Dernière erreur de synchronisation : {lastSyncError}
+              </div>
+            )}
+
+            {diagReport && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span>
+                    Contrôlé le <strong className="font-mono">{new Date(diagReport.checkedAt).toLocaleString('fr-FR')}</strong> ·
+                    Rôle : <strong className="font-mono">{diagReport.authenticatedRole}</strong>
+                  </span>
+                  <span className="font-mono">
+                    {diagReport.summary.okCount} OK / {diagReport.summary.errorCount} erreur(s)
+                  </span>
+                </div>
+
+                {(diagReport.summary.hasGrantError || diagReport.summary.hasRlsRecursion || diagReport.summary.hasMissingTables) && (
+                  <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
+                    Action requise côté Supabase SQL Editor : exécutez le script non destructif{' '}
+                    <code className="font-mono font-semibold">supabase/migrations/005_centralize_sync_and_rls.sql</code>{' '}
+                    pour corriger les droits GRANT / RLS et activer la table <code className="font-mono">course_price_history</code> et Realtime.
+                  </div>
+                )}
+
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                        <th className="p-2.5">Table</th>
+                        <th className="p-2.5">Statut</th>
+                        <th className="p-2.5">Lignes</th>
+                        <th className="p-2.5">Détail</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {diagReport.tables.map((t) => (
+                        <tr key={t.table}>
+                          <td className="p-2.5 font-mono">{t.table}</td>
+                          <td className="p-2.5">
+                            <span className={`font-semibold ${t.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
+                              {t.ok ? 'OK' : `ERREUR ${t.errorCode ?? t.statusCode ?? ''}`}
+                            </span>
+                          </td>
+                          <td className="p-2.5 font-mono tabular-nums">{t.rowCount ?? '—'}</td>
+                          <td className="p-2.5 text-slate-500">{t.errorMessage ?? t.label}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+
+            {legacyLocalSummary && (
+              <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 p-4 space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-blue-950 dark:text-blue-200 flex items-center gap-1.5">
+                      <UploadCloud className="w-4 h-4" />
+                      Ancien cache navigateur détecté ({legacyLocalSummary.totalRecords} enregistrements)
+                    </h3>
+                    <p className="text-blue-800 dark:text-blue-300 mt-0.5">
+                      Formations : {legacyLocalSummary.coursesCount} · Catégories : {legacyLocalSummary.categoriesCount} ·
+                      Étudiants : {legacyLocalSummary.studentsCount} · Inscriptions : {legacyLocalSummary.enrollmentsCount} ·
+                      Paiements : {legacyLocalSummary.paymentsCount}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={migratingLegacy}
+                      onClick={async () => {
+                        setMigratingLegacy(true);
+                        const res = await migrateLegacyLocalDataToSupabase();
+                        setMigratingLegacy(false);
+                        setFeedback(
+                          res.ok
+                            ? {
+                                ok: true,
+                                text: `Migration terminée : ${res.data?.migratedCount ?? 0} élément(s) transféré(s) vers Supabase.`,
+                              }
+                            : { ok: false, text: res.error ?? 'Échec de la migration locale.' }
+                        );
+                      }}
+                      className="rounded-lg bg-blue-700 px-3 py-1.5 font-semibold text-white disabled:opacity-60"
+                    >
+                      {migratingLegacy ? 'Migration...' : 'Migrer vers Supabase'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dismissLegacyLocalData();
+                        setFeedback({ ok: true, text: 'Ancien cache navigateur supprimé.' });
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-medium"
+                    >
+                      Supprimer le cache local
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

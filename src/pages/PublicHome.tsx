@@ -22,11 +22,12 @@ interface PublicHomeProps {
 }
 
 export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
-  const { db, subscribeNewsletter } = useCpa();
+  const { db, isInitialLoading, subscribeNewsletter } = useCpa();
   const [courseTab, setCourseTab] = useState<'popular' | 'recent' | 'recommended'>('popular');
   const [openFaqId, setOpenFaqId] = useState<string | null>(db.faqs[0]?.id ?? null);
   const [newsletterEmail, setNewsletterEmail] = useState('');
   const [newsletterFeedback, setNewsletterFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
 
   const publishedCourses = useMemo(
     () => db.courses.filter((c) => c.status === 'published'),
@@ -70,9 +71,11 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
     [db.news]
   );
 
-  const handleNewsletterSubmit = (e: React.FormEvent) => {
+  const handleNewsletterSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = subscribeNewsletter(newsletterEmail);
+    setNewsletterSubmitting(true);
+    const res = await subscribeNewsletter(newsletterEmail);
+    setNewsletterSubmitting(false);
     setNewsletterFeedback({ ok: res.ok, text: res.message });
     if (res.ok) setNewsletterEmail('');
   };
@@ -201,75 +204,107 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {displayedCourses.map((course) => {
-            const category = db.categories.find((c) => c.id === course.categoryId);
-            const moduleCount = db.modules.filter((m) => m.courseId === course.id).length;
-            const pricing = getEffectiveCoursePrice(course);
-
-            return (
-              <article
-                key={course.id}
-                className="flex flex-col rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors"
+        {isInitialLoading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" aria-busy="true">
+            {[1, 2, 3].map((idx) => (
+              <div
+                key={idx}
+                className="rounded-xl border border-slate-200 bg-white overflow-hidden animate-pulse"
               >
-                <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
-                  <SafeCourseImage
-                    src={course.coverImageUrl}
-                    alt={course.title}
-                    title={course.title}
-                    className="w-full h-full object-cover"
-                  />
+                <div className="aspect-[4/3] w-full bg-slate-200" />
+                <div className="p-5 space-y-3">
+                  <div className="h-3 w-28 rounded bg-slate-200" />
+                  <div className="h-5 w-3/4 rounded bg-slate-200" />
+                  <div className="h-4 w-full rounded bg-slate-100" />
+                  <div className="h-9 w-full rounded bg-slate-100 pt-2" />
                 </div>
-                <div className="flex-1 p-5 flex flex-col justify-between space-y-4">
-                  <div className="space-y-2.5">
-                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
-                      <span className="font-medium text-blue-700">{category?.name ?? 'Formation'}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{course.durationLabel}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{course.level}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{course.modality}</span>
-                    </div>
+              </div>
+            ))}
+          </div>
+        ) : publishedCourses.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-2">
+            <h3 className="font-display text-lg font-bold text-slate-900">
+              Aucune formation publiée pour le moment
+            </h3>
+            <p className="text-sm text-slate-600 max-w-xl mx-auto">
+              Les formations publiées par la direction du Centre Professionnel Aliane apparaîtront automatiquement ici.
+            </p>
+          </div>
+        ) : displayedCourses.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-600">
+            Aucune formation ne correspond à ce filtre pour le moment.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {displayedCourses.map((course) => {
+              const category = db.categories.find((c) => c.id === course.categoryId);
+              const moduleCount = db.modules.filter((m) => m.courseId === course.id).length;
+              const pricing = getEffectiveCoursePrice(course);
 
-                    <h3 className="font-display text-lg font-bold text-slate-900 leading-snug">
-                      {course.title}
-                    </h3>
-
-                    <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">
-                      {course.shortDescription}
-                    </p>
+              return (
+                <article
+                  key={course.id}
+                  className="flex flex-col rounded-xl border border-slate-200 bg-white overflow-hidden hover:border-slate-300 transition-colors"
+                >
+                  <div className="aspect-[4/3] w-full overflow-hidden bg-slate-100">
+                    <SafeCourseImage
+                      src={course.coverImageUrl}
+                      alt={course.title}
+                      title={course.title}
+                      className="w-full h-full object-cover"
+                    />
                   </div>
-
-                  <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-4">
-                    <div>
-                      <div className="flex items-baseline gap-2">
-                        <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
-                          {formatMoney(pricing.basePrice, course.currency)}
-                        </span>
-                        {pricing.isPromoActive && (
-                          <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
-                            {formatMoney(course.priceNormal, course.currency)}
-                          </span>
-                        )}
+                  <div className="flex-1 p-5 flex flex-col justify-between space-y-4">
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                        <span className="font-medium text-blue-700">{category?.name ?? 'Formation'}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{course.durationLabel}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{course.level}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{course.modality}</span>
                       </div>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {moduleCount} {moduleCount > 1 ? 'modules' : 'module'}
+
+                      <h3 className="font-display text-lg font-bold text-slate-900 leading-snug">
+                        {course.title}
+                      </h3>
+
+                      <p className="text-sm text-slate-600 line-clamp-2 leading-relaxed">
+                        {course.shortDescription}
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(`/formations/${course.slug}`)}
-                      className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
-                    >
-                      Découvrir la formation
-                    </button>
+
+                    <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-4">
+                      <div>
+                        <div className="flex items-baseline gap-2">
+                          <span className="font-mono text-base font-bold text-slate-900 tabular-nums">
+                            {formatMoney(pricing.basePrice, course.currency)}
+                          </span>
+                          {pricing.isPromoActive && (
+                            <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                              {formatMoney(course.priceNormal, course.currency)}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {moduleCount} {moduleCount > 1 ? 'modules' : 'module'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(`/formations/${course.slug}`)}
+                        className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Découvrir la formation
+                      </button>
+                    </div>
                   </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
 
         <div className="mt-8 text-center">
           <button
@@ -507,9 +542,10 @@ export const PublicHome: React.FC<PublicHomeProps> = ({ onNavigate }) => {
                 />
                 <button
                   type="submit"
-                  className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 transition-colors whitespace-nowrap"
+                  disabled={newsletterSubmitting}
+                  className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-500 disabled:opacity-60 transition-colors whitespace-nowrap"
                 >
-                  S’abonner
+                  {newsletterSubmitting ? 'Envoi...' : 'S’abonner'}
                 </button>
               </form>
               {newsletterFeedback && (

@@ -8,7 +8,12 @@ import {
   X,
 } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
-import { formatMoney, getEffectiveCoursePrice } from '../lib/domainRules';
+import {
+  COURSE_STATUS_LABELS,
+  canEnrollInCourse,
+  formatMoney,
+  getEffectiveCoursePrice,
+} from '../lib/domainRules';
 import type { Course } from '../types/cpa';
 import { SafeCourseImage } from '../components/DesignSystem';
 
@@ -16,7 +21,7 @@ export const CatalogPage: React.FC<{
   initialCategorySlug?: string;
   onNavigate: (path: string) => void;
 }> = ({ initialCategorySlug = '', onNavigate }) => {
-  const { db, currentStudent, toggleFavoriteCourse } = useCpa();
+  const { db, isInitialLoading, currentStudent, toggleFavoriteCourse } = useCpa();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState(initialCategorySlug);
   const [selectedLevel, setSelectedLevel] = useState('all');
@@ -260,7 +265,29 @@ export const CatalogPage: React.FC<{
       </div>
 
       {/* Grille des formations */}
-      {filteredCourses.length === 0 ? (
+      {isInitialLoading ? (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6" aria-busy="true">
+          {[1, 2, 3].map((idx) => (
+            <div key={idx} className="rounded-xl border border-slate-200 bg-white overflow-hidden animate-pulse">
+              <div className="aspect-[4/3] w-full bg-slate-200" />
+              <div className="p-5 space-y-3">
+                <div className="h-3 w-24 rounded bg-slate-200" />
+                <div className="h-5 w-3/4 rounded bg-slate-200" />
+                <div className="h-4 w-full rounded bg-slate-100" />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : publishedCourses.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
+          <p className="font-display text-lg font-semibold text-slate-900">
+            Aucune formation publiée pour le moment
+          </p>
+          <p className="text-sm text-slate-600">
+            Le catalogue officiel du Centre Professionnel Aliane est synchronisé en temps réel avec l’administration.
+          </p>
+        </div>
+      ) : filteredCourses.length === 0 ? (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center space-y-3">
           <p className="font-display text-lg font-semibold text-slate-900">
             Aucune formation ne correspond à vos critères actuels
@@ -344,7 +371,9 @@ export const CatalogPage: React.FC<{
                         {currentStudent && (
                           <button
                             type="button"
-                            onClick={() => toggleFavoriteCourse(course.id)}
+                            onClick={async () => {
+                              await toggleFavoriteCourse(course.id);
+                            }}
                             aria-label={isFav ? `Retirer ${course.title} des favoris` : `Ajouter ${course.title} aux favoris`}
                             className={`rounded-lg border p-1.5 ${
                               isFav ? 'border-rose-300 bg-rose-50 text-rose-600' : 'border-slate-200 text-slate-500'
@@ -514,17 +543,22 @@ export const CourseDetailPage: React.FC<{
 
   const isFav = currentStudent?.favorites.includes(course.id) ?? false;
   const isWish = currentStudent?.wishlist.includes(course.id) ?? false;
+  const enrollCheck = canEnrollInCourse(course);
 
-  const handleDirectEnroll = () => {
-    if (!currentStudent) {
-      onNavigate(`/inscription?course=${encodeURIComponent(course.id)}`);
-      return;
-    }
+  const handleDirectEnroll = async () => {
     if (existingEnrollment) {
       onNavigate(existingEnrollment.accessGranted ? `/lms/${course.slug}` : '/etudiant');
       return;
     }
-    const res = enrollExistingStudent({ courseId: course.id, paymentPlan: 'full' });
+    if (!enrollCheck.allowed) {
+      setEnrollMessage(enrollCheck.reason ?? 'Inscriptions fermées pour cette formation.');
+      return;
+    }
+    if (!currentStudent) {
+      onNavigate(`/inscription?course=${encodeURIComponent(course.id)}`);
+      return;
+    }
+    const res = await enrollExistingStudent({ courseId: course.id, paymentPlan: 'full' });
     if (res.ok) {
       setEnrollMessage('Inscription ajoutée à votre espace étudiant. Finalisez le paiement depuis votre tableau de bord.');
     } else {
@@ -556,7 +590,7 @@ export const CourseDetailPage: React.FC<{
               <span aria-hidden="true">·</span>
               <span>{course.modality}</span>
               <span aria-hidden="true">·</span>
-              <span>Statut : {course.status === 'published' ? 'Publiée' : course.status}</span>
+              <span>Statut : {COURSE_STATUS_LABELS[course.status] ?? course.status}</span>
             </div>
 
             <h1 className="font-display text-3xl sm:text-4xl font-bold text-slate-900 leading-tight">
@@ -709,26 +743,37 @@ export const CourseDetailPage: React.FC<{
 
             <button
               type="button"
+              disabled={!existingEnrollment && !enrollCheck.allowed}
               onClick={handleDirectEnroll}
-              className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 transition-colors"
+              className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:bg-slate-400 disabled:cursor-not-allowed transition-colors"
             >
               {existingEnrollment
                 ? existingEnrollment.accessGranted
                   ? 'Accéder au cours en ligne'
                   : 'Voir mon dossier dans mon espace'
-                : 'S’inscrire à cette formation'}
+                : enrollCheck.allowed
+                  ? 'S’inscrire à cette formation'
+                  : 'Inscriptions fermées'}
             </button>
+
+            {!existingEnrollment && !enrollCheck.allowed && enrollCheck.reason && (
+              <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+                {enrollCheck.reason}
+              </div>
+            )}
 
             {enrollMessage && (
               <div className="rounded-lg bg-blue-50 border border-blue-200 p-3 text-xs text-blue-900 space-y-2">
                 <p>{enrollMessage}</p>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/etudiant')}
-                  className="font-semibold underline"
-                >
-                  Aller à mon espace étudiant
-                </button>
+                {currentStudent && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/etudiant')}
+                    className="font-semibold underline"
+                  >
+                    Aller à mon espace étudiant
+                  </button>
+                )}
               </div>
             )}
 
@@ -736,14 +781,20 @@ export const CourseDetailPage: React.FC<{
               <div className="flex items-center gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => toggleFavoriteCourse(course.id)}
+                  onClick={async () => {
+                    const res = await toggleFavoriteCourse(course.id);
+                    if (!res.ok && res.error) setEnrollMessage(res.error);
+                  }}
                   className="flex-1 rounded-lg border border-slate-300 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   {isFav ? 'Retirer des favoris' : 'Ajouter aux favoris'}
                 </button>
                 <button
                   type="button"
-                  onClick={() => toggleWishlistCourse(course.id)}
+                  onClick={async () => {
+                    const res = await toggleWishlistCourse(course.id);
+                    if (!res.ok && res.error) setEnrollMessage(res.error);
+                  }}
                   className="flex-1 rounded-lg border border-slate-300 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
                 >
                   {isWish ? 'Dans ma liste' : 'Liste de souhaits'}

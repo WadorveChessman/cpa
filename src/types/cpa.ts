@@ -4,7 +4,7 @@ export type CurrencyCode = 'HTG' | 'USD' | 'EUR';
 
 export type CourseLevel = 'Débutant' | 'Intermédiaire' | 'Avancé' | 'Tous niveaux';
 export type CourseModality = 'Présentiel' | 'En ligne' | 'Hybride';
-export type CourseStatus = 'draft' | 'published' | 'archived';
+export type CourseStatus = 'draft' | 'preparing' | 'published' | 'suspended' | 'archived';
 
 export type StudentStatus =
   | 'Nouveau'
@@ -189,6 +189,21 @@ export interface Student {
   createdAt: string;
 }
 
+export interface CoursePriceHistory {
+  id: string;
+  courseId: string;
+  previousPriceNormal?: number;
+  newPriceNormal: number;
+  previousPricePromo?: number;
+  newPricePromo?: number;
+  previousRegistrationFee?: number;
+  newRegistrationFee: number;
+  currency: CurrencyCode;
+  changedByEmail?: string;
+  reason?: string;
+  changedAt: string;
+}
+
 export interface Enrollment {
   id: string;
   studentId: string;
@@ -201,6 +216,10 @@ export interface Enrollment {
   discountAmount: number;
   scholarshipAmount: number;
   discountCode?: string;
+  priceSnapshotNormal?: number;
+  priceSnapshotPromo?: number;
+  registrationFeeSnapshot?: number;
+  currencySnapshot?: CurrencyCode;
   validatedBy?: string;
   validatedAt?: string;
   enrolledAt: string;
@@ -504,6 +523,7 @@ export interface CpaDatabaseState {
   categories: Category[];
   instructors: Instructor[];
   courses: Course[];
+  priceHistory: CoursePriceHistory[];
   modules: CourseModule[];
   lessons: Lesson[];
   students: Student[];
@@ -528,3 +548,61 @@ export interface CpaDatabaseState {
   securityEvents: SecurityEvent[];
   siteSettings: SiteSettings;
 }
+
+export type SyncHealthStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+
+export interface MutationResult<T = void> {
+  ok: boolean;
+  error?: string;
+  data?: T;
+  queuedOffline?: boolean;
+}
+
+export type OfflineAllowedActionType = 'lesson_progress_toggle' | 'lesson_notes_update';
+
+export interface PendingOfflineAction {
+  clientMutationId: string;
+  actionType: OfflineAllowedActionType;
+  studentId: string;
+  courseId: string;
+  lessonId: string;
+  completed?: boolean;
+  notes?: string;
+  clientUpdatedAt: string;
+}
+
+export interface TableDiagnosticResult {
+  table: string;
+  label: string;
+  ok: boolean;
+  statusCode?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  rowCount?: number;
+}
+
+export interface SupabaseDiagnosticReport {
+  checkedAt: string;
+  projectRef: string;
+  supabaseUrlHost: string;
+  authenticatedRole: string;
+  realtimeConnected: boolean;
+  tables: TableDiagnosticResult[];
+  summary: {
+    okCount: number;
+    errorCount: number;
+    hasRlsRecursion: boolean;
+    hasGrantError: boolean;
+    hasMissingTables: boolean;
+  };
+}
+
+export interface LegacyLocalSummary {
+  coursesCount: number;
+  studentsCount: number;
+  enrollmentsCount: number;
+  paymentsCount: number;
+  categoriesCount: number;
+  totalRecords: number;
+}
+

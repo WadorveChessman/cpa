@@ -17,6 +17,7 @@ import {
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  RefreshCw,
   Search,
   Settings,
   Shield,
@@ -77,7 +78,19 @@ const SIDEBAR_ITEMS: {
 export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }> = ({
   onNavigate,
 }) => {
-  const { db, currentUser, sessionMfaVerified, logout } = useCpa();
+  const {
+    db,
+    currentUser,
+    sessionMfaVerified,
+    logout,
+    supabaseConnected,
+    supabaseProjectRef,
+    syncStatus,
+    lastSyncedAt,
+    lastSyncError,
+    realtimeConnected,
+    refreshAllData,
+  } = useCpa();
   const [section, setSection] = useState<AdminSection>('overview');
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenu, setMobileMenu] = useState(false);
@@ -245,9 +258,39 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
           </div>
 
           <div className="flex items-center gap-3 shrink-0 text-xs">
-            <span className="hidden md:inline font-mono text-slate-500 dark:text-slate-400">
-              {new Date().toLocaleDateString('fr-FR')}
-            </span>
+            <div className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950">
+              <span
+                className={`inline-block w-2 h-2 rounded-full ${
+                  syncStatus === 'error'
+                    ? 'bg-rose-500'
+                    : syncStatus === 'offline'
+                      ? 'bg-amber-500'
+                      : supabaseConnected && realtimeConnected
+                        ? 'bg-emerald-500'
+                        : 'bg-blue-500'
+                }`}
+              />
+              <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                {supabaseConnected ? `Supabase ${supabaseProjectRef || ''}` : 'Mode local'}
+              </span>
+              {lastSyncedAt && (
+                <span className="font-mono text-[10px] text-slate-400">
+                  {new Date(lastSyncedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => refreshAllData('admin-header-refresh')}
+              disabled={syncStatus === 'syncing'}
+              aria-label="Actualiser les données depuis Supabase"
+              title="Actualiser depuis Supabase"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-medium hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+              <span className="hidden md:inline">Actualiser</span>
+            </button>
 
             <button
               type="button"
@@ -302,6 +345,19 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
             </button>
           </div>
         </header>
+
+        {lastSyncError && (
+          <div className="bg-rose-50 dark:bg-rose-950/50 border-b border-rose-200 dark:border-rose-800 px-4 sm:px-6 py-2.5 text-xs text-rose-800 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2">
+            <span>Erreur de synchronisation Supabase : {lastSyncError}</span>
+            <button
+              type="button"
+              onClick={() => setSection('settings')}
+              className="font-semibold underline"
+            >
+              Ouvrir le diagnostic
+            </button>
+          </div>
+        )}
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto">
           {section === 'overview' && <SuperAdminOverview />}

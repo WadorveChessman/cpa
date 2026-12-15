@@ -49,12 +49,16 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
   const [payAmount, setPayAmount] = useState(0);
   const [payMethod, setPayMethod] = useState<PaymentMethodCode>('moncash');
   const [payRef, setPayRef] = useState('');
+  const [paySubmitting, setPaySubmitting] = useState(false);
   const [payFeedback, setPayFeedback] = useState<string | null>(null);
 
   // Assistance
   const [supportSubject, setSupportSubject] = useState('');
   const [supportBody, setSupportBody] = useState('');
   const [supportSent, setSupportSent] = useState(false);
+  const [supportError, setSupportError] = useState<string | null>(null);
+  const [supportSubmitting, setSupportSubmitting] = useState(false);
+  const [notifError, setNotifError] = useState<string | null>(null);
 
   // Profil
   const [pFirst, setPFirst] = useState(currentStudent?.firstName ?? '');
@@ -140,12 +144,14 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
     );
   }
 
-  const handlePaymentSubmit = (e: React.FormEvent) => {
+  const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const targetEnr =
       studentEnrollments.find((en) => en.id === payEnrollmentId) ?? studentEnrollments[0];
     if (!targetEnr) return;
-    const res = submitPayment({
+    setPaySubmitting(true);
+    setPayFeedback(null);
+    const res = await submitPayment({
       studentId: currentStudent.id,
       courseId: targetEnr.courseId,
       enrollmentId: targetEnr.id,
@@ -154,12 +160,13 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       transactionRef: payRef,
       paymentKind: targetEnr.totalPaid > 0 ? 'installment' : 'tuition',
     });
+    setPaySubmitting(false);
     if (res.ok) {
       setPayFeedback('Déclaration de paiement enregistrée (En attente de validation administrative).');
       setPayRef('');
       setPayAmount(0);
     } else {
-      setPayFeedback(res.error ?? 'Erreur.');
+      setPayFeedback(res.error ?? 'Erreur lors de l’envoi du paiement.');
     }
   };
 
@@ -385,10 +392,38 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
                   </div>
                 </div>
 
+                <div className="rounded-lg bg-slate-50 border border-slate-200/80 p-3 text-xs space-y-1">
+                  <div className="flex justify-between text-slate-600">
+                    <span>Tarif garanti à l’inscription</span>
+                    <span className="font-mono font-medium">
+                      {formatMoney(netDue, enr.currencySnapshot ?? course.currency)}
+                    </span>
+                  </div>
+                  {typeof enr.priceSnapshotNormal === 'number' && (
+                    <div className="flex justify-between text-slate-500">
+                      <span>Base scolarité figée</span>
+                      <span className="font-mono">
+                        {formatMoney(
+                          enr.priceSnapshotPromo ?? enr.priceSnapshotNormal,
+                          enr.currencySnapshot ?? course.currency
+                        )}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between text-slate-600">
+                    <span>Déjà réglé</span>
+                    <span className="font-mono text-emerald-700 font-medium">
+                      {formatMoney(enr.totalPaid, enr.currencySnapshot ?? course.currency)}
+                    </span>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between text-xs text-slate-600 pt-2 border-t border-slate-100">
                   <span>
                     Solde restant :{' '}
-                    <strong className="font-mono">{formatMoney(balance, course.currency)}</strong>
+                    <strong className="font-mono">
+                      {formatMoney(balance, enr.currencySnapshot ?? course.currency)}
+                    </strong>
                   </span>
                   {enr.accessGranted ? (
                     <button
@@ -605,9 +640,10 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
             </div>
             <button
               type="submit"
-              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"
+              disabled={paySubmitting}
+              className="w-full rounded-lg bg-blue-700 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
             >
-              Soumettre pour validation
+              {paySubmitting ? 'Enregistrement...' : 'Soumettre pour validation'}
             </button>
           </form>
         </div>
@@ -647,6 +683,11 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       {activeTab === 'notifications' && (
         <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
           <h2 className="font-display text-lg font-bold text-slate-900">Centre de notifications</h2>
+          {notifError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+              {notifError}
+            </div>
+          )}
           {studentNotifs.map((n) => (
             <div key={n.id} className="rounded-lg border border-slate-200 p-4 flex items-start justify-between gap-4">
               <div>
@@ -656,7 +697,11 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
               {!n.isRead && (
                 <button
                   type="button"
-                  onClick={() => markNotificationRead(n.id)}
+                  onClick={async () => {
+                    setNotifError(null);
+                    const res = await markNotificationRead(n.id);
+                    if (!res.ok) setNotifError(res.error ?? 'Impossible de marquer comme lu.');
+                  }}
                   className="text-xs font-medium text-blue-700 hover:underline whitespace-nowrap"
                 >
                   Marquer lu
@@ -669,14 +714,22 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
 
       {activeTab === 'support' && (
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            submitContactMessage({
+            setSupportSubmitting(true);
+            setSupportError(null);
+            setSupportSent(false);
+            const res = await submitContactMessage({
               senderName: `${currentStudent.firstName} ${currentStudent.lastName}`,
               senderEmail: currentStudent.email,
               subject: supportSubject,
               message: supportBody,
             });
+            setSupportSubmitting(false);
+            if (!res.ok) {
+              setSupportError(res.error ?? 'Impossible d’envoyer le message.');
+              return;
+            }
             setSupportSent(true);
             setSupportSubject('');
             setSupportBody('');
@@ -684,6 +737,11 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
           className="rounded-xl border border-slate-200 bg-white p-6 max-w-2xl space-y-4"
         >
           <h2 className="font-display text-lg font-bold text-slate-900">Contacter un formateur ou l’assistance</h2>
+          {supportError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+              {supportError}
+            </div>
+          )}
           {supportSent && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-800 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4" />
@@ -711,8 +769,12 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
               className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
             />
           </div>
-          <button type="submit" className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white">
-            Envoyer la demande
+          <button
+            type="submit"
+            disabled={supportSubmitting}
+            className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-60"
+          >
+            {supportSubmitting ? 'Envoi...' : 'Envoyer la demande'}
           </button>
         </form>
       )}

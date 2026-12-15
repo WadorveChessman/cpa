@@ -15,7 +15,7 @@ export const InstructorPortalPage: React.FC<{ onNavigate: (path: string) => void
   const [newLessonTitle, setNewLessonTitle] = useState('');
   const [newLessonType, setNewLessonType] = useState<LessonContentType>('text');
   const [newLessonContent, setNewLessonContent] = useState('');
-  const [lessonSaved, setLessonSaved] = useState(false);
+  const [portalFeedback, setPortalFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Correction manuelle
   const [gradingPoints, setGradingPoints] = useState<Record<string, number>>({});
@@ -97,6 +97,19 @@ export const InstructorPortalPage: React.FC<{ onNavigate: (path: string) => void
         </div>
       </div>
 
+      {portalFeedback && (
+        <div
+          role={portalFeedback.ok ? 'status' : 'alert'}
+          className={`rounded-lg border px-4 py-3 text-xs ${
+            portalFeedback.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {portalFeedback.text}
+        </div>
+      )}
+
       {tab === 'courses' && (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {assignedCourses.map((c) => {
@@ -142,11 +155,17 @@ export const InstructorPortalPage: React.FC<{ onNavigate: (path: string) => void
             </div>
 
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 if (!activeCourseId || !newModTitle.trim()) return;
-                saveModule({ courseId: activeCourseId, title: newModTitle.trim() });
+                setPortalFeedback(null);
+                const res = await saveModule({ courseId: activeCourseId, title: newModTitle.trim() });
+                if (!res.ok) {
+                  setPortalFeedback({ ok: false, text: res.error ?? 'Impossible de créer le module.' });
+                  return;
+                }
                 setNewModTitle('');
+                setPortalFeedback({ ok: true, text: 'Module enregistré et synchronisé.' });
               }}
               className="space-y-2 pt-3 border-t border-slate-100"
             >
@@ -165,11 +184,12 @@ export const InstructorPortalPage: React.FC<{ onNavigate: (path: string) => void
             </form>
 
             <form
-              onSubmit={(e) => {
+              onSubmit={async (e) => {
                 e.preventDefault();
                 const modId = newLessonModuleId || courseModules[0]?.id;
                 if (!activeCourseId || !modId || !newLessonTitle.trim()) return;
-                saveLesson({
+                setPortalFeedback(null);
+                const res = await saveLesson({
                   courseId: activeCourseId,
                   moduleId: modId,
                   title: newLessonTitle.trim(),
@@ -177,14 +197,17 @@ export const InstructorPortalPage: React.FC<{ onNavigate: (path: string) => void
                   textContent: newLessonContent.trim(),
                   isPublished: true,
                 });
+                if (!res.ok) {
+                  setPortalFeedback({ ok: false, text: res.error ?? 'Impossible de publier la leçon.' });
+                  return;
+                }
                 setNewLessonTitle('');
                 setNewLessonContent('');
-                setLessonSaved(true);
+                setPortalFeedback({ ok: true, text: 'Leçon publiée et synchronisée dans le LMS.' });
               }}
               className="space-y-3 pt-4 border-t border-slate-100"
             >
               <h3 className="text-xs font-semibold text-slate-800">Publier une nouvelle leçon</h3>
-              {lessonSaved && <p className="text-xs text-emerald-700 font-medium">Leçon publiée dans le LMS.</p>}
               <select
                 value={newLessonModuleId || courseModules[0]?.id || ''}
                 onChange={(e) => setNewLessonModuleId(e.target.value)}
@@ -295,9 +318,20 @@ export const InstructorPortalPage: React.FC<{ onNavigate: (path: string) => void
                   />
                   <button
                     type="button"
-                    onClick={() =>
-                      gradeExamAttemptManual(att.id, gradingPoints, {}, gradingFeedback[att.id] ?? '')
-                    }
+                    onClick={async () => {
+                      setPortalFeedback(null);
+                      const res = await gradeExamAttemptManual(
+                        att.id,
+                        gradingPoints,
+                        {},
+                        gradingFeedback[att.id] ?? ''
+                      );
+                      if (!res.ok) {
+                        setPortalFeedback({ ok: false, text: res.error ?? 'Échec de la notation.' });
+                      } else {
+                        setPortalFeedback({ ok: true, text: 'Note définitive enregistrée et synchronisée.' });
+                      }
+                    }}
                     className="rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white"
                   >
                     Publier la note définitive

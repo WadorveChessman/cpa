@@ -278,10 +278,20 @@ export const ContactPage: React.FC = () => {
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [sent, setSent] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    submitContactMessage({ senderName: name, senderEmail: email, subject, message });
+    setError(null);
+    setSent(false);
+    setSubmitting(true);
+    const res = await submitContactMessage({ senderName: name, senderEmail: email, subject, message });
+    setSubmitting(false);
+    if (!res.ok) {
+      setError(res.error ?? 'Impossible d’envoyer votre message pour le moment.');
+      return;
+    }
     setSent(true);
     setName('');
     setEmail('');
@@ -307,6 +317,12 @@ export const ContactPage: React.FC = () => {
       <div className="md:col-span-7">
         <form onSubmit={handleSubmit} className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
           <h2 className="font-display text-lg font-bold text-slate-900">Envoyer un message</h2>
+          {error && (
+            <div role="alert" className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs text-rose-800 flex items-center gap-2">
+              <XCircle className="w-4 h-4 shrink-0" />
+              {error}
+            </div>
+          )}
           {sent && (
             <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-800 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -359,9 +375,10 @@ export const ContactPage: React.FC = () => {
           </div>
           <button
             type="submit"
-            className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800"
+            disabled={submitting}
+            className="rounded-lg bg-blue-700 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60"
           >
-            Envoyer le message
+            {submitting ? 'Envoi en cours...' : 'Envoyer le message'}
           </button>
         </form>
       </div>

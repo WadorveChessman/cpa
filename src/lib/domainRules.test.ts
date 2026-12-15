@@ -2,18 +2,25 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   canAccessSuperAdmin,
+  canEnrollInCourse,
   canStudentAccessCourse,
   checkCertificateEligibility,
   computeCourseProgress,
   computeFinancialSummary,
   computeSuperAdminMetrics,
+  createEnrollmentPriceSnapshot,
   formatOfficialCoordinatesLine,
   formatTelHref,
   generateNextStudentCode,
   gradeExamSubmission,
+  isActionAllowedOffline,
+  resolveSyncConflict,
   roleHasPermission,
   sanitizeMapUrl,
+  validateCourseForPublishing,
 } from './domainRules';
+import { parseSupabaseError } from './supabaseClient';
+import { createEmptyCpaState } from './supabaseMappers';
 import type {
   Course,
   CourseModule,
@@ -473,6 +480,103 @@ test('seed state contains official CPA coordinates and zero demo login accounts 
   assert.equal(initial.siteSettings.secondaryPhone, '+509 4035 5128');
   assert.equal(initial.siteSettings.email, '');
   assert.deepEqual(initial.siteSettings.socialLinks, {});
+});
+
+test('validateCourseForPublishing enforces required fields and pricing bounds', () => {
+  const validRes = validateCourseForPublishing(sampleCourse);
+  assert.equal(validRes.valid, true);
+  assert.equal(validRes.errors.length, 0);
+
+  const invalidRes = validateCourseForPublishing({
+    title: 'AB',
+    code: '',
+    categoryId: '',
+    shortDescription: 'non',
+    durationHours: 0,
+    durationLabel: '',
+    priceNormal: 1000,
+    pricePromo: 2000,
+    registrationFee: -50,
+    coverImageUrl: 'javascript:alert(1)',
+  });
+  assert.equal(invalidRes.valid, false);
+  assert.ok(invalidRes.errors.length >= 6);
+});
+
+test('canEnrollInCourse allows only published courses and blocks preparing, draft, suspended, archived', () => {
+  assert.equal(canEnrollInCourse(sampleCourse).allowed, true);
+  assert.equal(canEnrollInCourse({ ...sampleCourse, status: 'preparing' }).allowed, false);
+  assert.equal(canEnrollInCourse({ ...sampleCourse, status: 'draft' }).allowed, false);
+  assert.equal(canEnrollInCourse({ ...sampleCourse, status: 'suspended' }).allowed, false);
+  assert.equal(canEnrollInCourse({ ...sampleCourse, status: 'archived' }).allowed, false);
+  assert.equal(canEnrollInCourse(undefined).allowed, false);
+});
+
+test('createEnrollmentPriceSnapshot freezes original tuition & registration fee against future course price edits', () => {
+  const summary = computeFinancialSummary({
+    course: sampleCourse,
+    paidAmount: 0,
+    now: new Date('2026-12-09T12:00:00Z'),
+  });
+  const snapshot = createEnrollmentPriceSnapshot(sampleCourse, summary);
+  assert.equal(snapshot.priceSnapshotNormal, 25000);
+  assert.equal(snapshot.priceSnapshotPromo, 20000);
+  assert.equal(snapshot.registrationFeeSnapshot, 2500);
+  assert.equal(snapshot.totalDue, 22500);
+  assert.equal(snapshot.currencySnapshot, 'HTG');
+
+  // Modifying sampleCourse later does not mutate the frozen snapshot
+  const updatedCourse: Course = { ...sampleCourse, priceNormal: 40000, pricePromo: undefined };
+  assert.equal(snapshot.totalDue, 22500);
+  assert.equal(updatedCourse.priceNormal, 40000);
+});
+
+test('isActionAllowedOffline allows student lesson progress/notes only and blocks sensitive admin operations', () => {
+  assert.equal(isActionAllowedOffline('lesson_progress_toggle'), true);
+  assert.equal(isActionAllowedOffline('lesson_notes_update'), true);
+  assert.equal(isActionAllowedOffline('validate_payment'), false);
+  assert.equal(isActionAllowedOffline('update_user_role'), false);
+  assert.equal(isActionAllowedOffline('save_course'), false);
+});
+
+test('resolveSyncConflict prefers server timestamp when newer and keeps local when newer or remote missing', () => {
+  assert.equal(
+    resolveSyncConflict({ localUpdatedAt: '2026-12-09T10:00:00Z', remoteUpdatedAt: null }),
+    'keep_local'
+  );
+  assert.equal(
+    resolveSyncConflict({
+      localUpdatedAt: '2026-12-09T10:00:00Z',
+      remoteUpdatedAt: '2026-12-09T10:05:00Z',
+    }),
+    'keep_remote'
+  );
+  assert.equal(
+    resolveSyncConflict({
+      localUpdatedAt: '2026-12-09T10:10:00Z',
+      remoteUpdatedAt: '2026-12-09T10:05:00Z',
+    }),
+    'keep_local'
+  );
+});
+
+test('parseSupabaseError classifies 42501, 42P17, PGRST205, 23505, and network errors accurately', () => {
+  assert.equal(parseSupabaseError({ code: '42501', message: 'permission denied' }).code, '42501');
+  assert.equal(parseSupabaseError({ code: '42P17', message: 'infinite recursion detected' }).code, '42P17');
+  assert.equal(parseSupabaseError({ code: 'PGRST205', message: 'Could not find the table' }).code, 'PGRST205');
+  assert.equal(parseSupabaseError({ code: '23505', message: 'duplicate key value' }).code, '23505');
+  assert.equal(parseSupabaseError({ message: 'Failed to fetch' }).code, 'NETWORK');
+});
+
+test('createEmptyCpaState returns zero demo records and preserves official CPA coordinates', () => {
+  const empty = createEmptyCpaState();
+  assert.equal(empty.courses.length, 0);
+  assert.equal(empty.students.length, 0);
+  assert.equal(empty.enrollments.length, 0);
+  assert.equal(empty.payments.length, 0);
+  assert.equal(empty.siteSettings.address, 'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti');
+  assert.equal(empty.siteSettings.phone, '+509 3355 1309');
+  assert.equal(empty.siteSettings.secondaryPhone, '+509 4035 5128');
 });
 
 

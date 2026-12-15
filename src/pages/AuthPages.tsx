@@ -1,7 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, CheckCircle2, Eye, EyeOff } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
-import { computeFinancialSummary, formatMoney } from '../lib/domainRules';
+import { canEnrollInCourse, computeFinancialSummary, formatMoney } from '../lib/domainRules';
 import { CpaLogoMark, CpaOfficialCoordinates } from '../components/DesignSystem';
 import type { PaymentMethodCode } from '../types/cpa';
 
@@ -296,7 +296,22 @@ export const RegisterPage: React.FC<{
   const [supportingDocName, setSupportingDocName] = useState('');
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [createdCode, setCreatedCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (publishedCourses.length === 0) return;
+    const requestedPublished = initialCourseId
+      ? publishedCourses.find((c) => c.id === initialCourseId)
+      : undefined;
+    if (requestedPublished) {
+      setCourseId(requestedPublished.id);
+      return;
+    }
+    if (!courseId || !publishedCourses.some((c) => c.id === courseId)) {
+      setCourseId(publishedCourses[0].id);
+    }
+  }, [initialCourseId, publishedCourses, courseId]);
 
   const selectedCourse = publishedCourses.find((c) => c.id === courseId);
   const activeDiscount = discountCode
@@ -323,11 +338,17 @@ export const RegisterPage: React.FC<{
       setError('Le mot de passe doit contenir au moins 8 caractères.');
       return;
     }
-    if (!courseId) {
-      setError('Veuillez choisir une formation.');
+    if (!courseId || !selectedCourse) {
+      setError('Veuillez choisir une formation ouverte aux inscriptions.');
+      return;
+    }
+    const enrollCheck = canEnrollInCourse(selectedCourse);
+    if (!enrollCheck.allowed) {
+      setError(enrollCheck.reason ?? 'Cette formation n’accepte pas d’inscriptions.');
       return;
     }
 
+    setSubmitting(true);
     const res = await registerStudentAndEnroll({
       firstName,
       lastName,
@@ -348,12 +369,13 @@ export const RegisterPage: React.FC<{
       transactionRef: declarePaymentNow ? transactionRef : undefined,
       supportingDocName: supportingDocName || undefined,
     });
+    setSubmitting(false);
 
     if (!res.ok) {
       setError(res.error ?? 'Erreur lors de l’enregistrement.');
       return;
     }
-    setCreatedCode(res.studentCode ?? null);
+    setCreatedCode(res.studentCode ?? 'Dossier validé');
   };
 
   if (createdCode) {
@@ -465,18 +487,24 @@ export const RegisterPage: React.FC<{
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2">
                 <label htmlFor="reg-course" className="block text-xs font-medium text-slate-700 mb-1">Formation souhaitée *</label>
-                <select
-                  id="reg-course"
-                  value={courseId}
-                  onChange={(e) => setCourseId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
-                >
-                  {publishedCourses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.title} ({c.modality})
-                    </option>
-                  ))}
-                </select>
+                {publishedCourses.length === 0 ? (
+                  <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                    Aucune formation publiée n’est actuellement ouverte aux inscriptions.
+                  </p>
+                ) : (
+                  <select
+                    id="reg-course"
+                    value={courseId}
+                    onChange={(e) => setCourseId(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm bg-white"
+                  >
+                    {publishedCourses.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title} ({c.modality})
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div>
                 <label htmlFor="reg-plan" className="block text-xs font-medium text-slate-700 mb-1">Modalité financière</label>
@@ -576,9 +604,10 @@ export const RegisterPage: React.FC<{
 
             <button
               type="submit"
-              className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 transition-colors"
+              disabled={submitting || publishedCourses.length === 0}
+              className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-60 transition-colors"
             >
-              Valider mon inscription et générer mon matricule
+              {submitting ? 'Enregistrement en cours...' : 'Valider mon inscription et générer mon matricule'}
             </button>
           </div>
         </div>

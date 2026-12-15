@@ -106,11 +106,12 @@ export const LmsPlayerPage: React.FC<{
       : undefined;
 
   const [notesDraft, setNotesDraft] = useState('');
-  const [notesSavedToast, setNotesSavedToast] = useState(false);
+  const [notesSavedToast, setNotesSavedToast] = useState<string | null>(null);
+  const [lessonActionNotice, setLessonActionNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setNotesDraft(currentProgressRecord?.personalNotes ?? '');
-    setNotesSavedToast(false);
+    setNotesSavedToast(null);
   }, [currentLesson?.id, currentProgressRecord?.personalNotes]);
 
   // État d'examen chronométré
@@ -211,21 +212,23 @@ export const LmsPlayerPage: React.FC<{
     setExamStarted(true);
   };
 
-  const handleExamSubmit = () => {
+  const handleExamSubmit = async () => {
     if (!currentExam) return;
-    const res = submitExamAttempt(currentExam.id, course.id, examResponses);
-    setExamStarted(false);
+    const res = await submitExamAttempt(currentExam.id, course.id, examResponses);
     if (!res.ok) {
       setExamFeedback(res.error ?? 'Erreur lors de la soumission.');
-    } else {
-      setExamFeedback('Copie enregistrée. Consultez votre résultat ci-dessous.');
+      return;
     }
+    setExamStarted(false);
+    setExamFeedback('Copie enregistrée. Consultez votre résultat ci-dessous.');
   };
 
-  const handleClaimCertificate = () => {
-    const res = issueCertificate(currentStudent.id, course.id, false);
+  const handleClaimCertificate = async () => {
+    const res = await issueCertificate(currentStudent.id, course.id, false);
     if (res.ok && res.certificate) {
       setCertModalId(res.certificate.id);
+    } else if (!res.ok && res.error) {
+      setLessonActionNotice(res.error);
     }
   };
 
@@ -379,6 +382,11 @@ export const LmsPlayerPage: React.FC<{
 
         {/* Scène principale : Lecteur de leçon ou Examen */}
         <section className="lg:col-span-8 space-y-6">
+          {lessonActionNotice && (
+            <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
+              {lessonActionNotice}
+            </div>
+          )}
           {activeView.type === 'lesson' && currentLesson ? (
             <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-6">
               <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
@@ -392,7 +400,15 @@ export const LmsPlayerPage: React.FC<{
                 </div>
                 <button
                   type="button"
-                  onClick={() => markLessonComplete(course.id, currentLesson.id, !isLessonCompleted)}
+                  onClick={async () => {
+                    setLessonActionNotice(null);
+                    const res = await markLessonComplete(course.id, currentLesson.id, !isLessonCompleted);
+                    if (!res.ok) {
+                      setLessonActionNotice(res.error ?? 'Impossible de mettre à jour la progression.');
+                    } else if (res.queuedOffline) {
+                      setLessonActionNotice('Hors ligne — progression enregistrée en file de synchronisation.');
+                    }
+                  }}
                   className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-colors ${
                     isLessonCompleted
                       ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
@@ -456,7 +472,7 @@ export const LmsPlayerPage: React.FC<{
                     Mes notes personnelles sur cette leçon
                   </label>
                   {notesSavedToast && (
-                    <span className="text-xs text-emerald-700 font-medium">Notes enregistrées</span>
+                    <span className="text-xs text-emerald-700 font-medium">{notesSavedToast}</span>
                   )}
                 </div>
                 <textarea
@@ -469,9 +485,18 @@ export const LmsPlayerPage: React.FC<{
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    saveLessonNotes(course.id, currentLesson.id, notesDraft);
-                    setNotesSavedToast(true);
+                  onClick={async () => {
+                    setLessonActionNotice(null);
+                    const res = await saveLessonNotes(course.id, currentLesson.id, notesDraft);
+                    if (!res.ok) {
+                      setLessonActionNotice(res.error ?? 'Impossible d’enregistrer vos notes.');
+                      return;
+                    }
+                    setNotesSavedToast(
+                      res.queuedOffline
+                        ? 'Hors ligne — enregistré en file de synchronisation'
+                        : 'Notes enregistrées'
+                    );
                   }}
                   className="rounded-lg border border-slate-300 bg-white px-4 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50"
                 >

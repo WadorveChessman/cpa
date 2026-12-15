@@ -27,6 +27,7 @@ export function createInitialCpaState(): CpaDatabaseState {
   return {
     version: 8,
     users: [],
+    priceHistory: [],
     roles: [
       {
         slug: 'super_admin',

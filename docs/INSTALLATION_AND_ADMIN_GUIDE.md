@@ -43,6 +43,9 @@ Commandes :
    - `supabase/migrations/001_initial_schema.sql`
    - `supabase/migrations/002_rls_policies.sql`
    - `supabase/migrations/003_seed_defaults.sql`
+   - `supabase/migrations/004_official_cpa_coordinates.sql`
+   - `supabase/migrations/005_centralize_sync_and_rls.sql` *(obligatoire pour la centralisation multi-appareils : droits `GRANT`, politiques RLS sans récursion, historique tarifaire `course_price_history`, snapshots d'inscription, RPC d'inscription atomique et publication Realtime)*
+   - *(Optionnel pour audit préalable)* `supabase/diagnostics/001_audit_readonly.sql` (lecture seule).
 2. Déployez les Edge Functions :
    ```bash
    supabase functions deploy create-super-admin
@@ -65,7 +68,7 @@ Le workflow `.github/workflows/deploy-gh-pages.yml` automatise le build et le d�
 2. Dans **Settings → Secrets and variables → Actions**, ajoutez :
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
-   - Optionnel (variable) : `VITE_BASE_PATH` si le site est servi sur `https://<user>.github.io/<repo>/`.
+   - Optionnel (variable) : `VITE_BASE_PATH` si le site est servi sur `https://<user>.github.io/<repo>/` (doit être un chemin relatif comme `/cpa/`, jamais une URL `https://...`).
 3. Le fichier `public/404.html` et le script dans `index.html` assurent la prise en charge des routes SPA propres (`/formations/...`, `/certificats`, `/etudiant`, `/super-admin`) sur GitHub Pages.
 4. `public/robots.txt` interdit l'indexation de `/super-admin`, `/etudiant`, `/formateur` et `/lms`.
 
@@ -92,9 +95,9 @@ La console privée comporte 17 modules accessibles depuis la barre latérale ré
 - **Formations & Catégories** : Création/édition/publication/archivage des formations, tarifs standards et promotionnels, modalité, instructeur assigné, syllabus (modules et leçons vidéo/PDF/texte/exercice) et catégories actives.
 - **Étudiants & Inscriptions** : Gestion des dossiers (`CPA-YYYY-NNNNNN`), suspension/réactivation, activation ou suspension manuelle d'une inscription.
 - **Formateurs** : Création/gestion des formateurs et attribution de leurs formations.
-- **Paiements & Finances** : Validation ou refus des paiements déclarés (déclenchant automatiquement l'activation de l'inscription, la création du reçu officiel imprimable et l'audit financier), suivi des soldes, mode d'échéancier et export CSV comptable.
+- **Finances & Historique tarifaire** : Configuration des moyens de paiement, codes promo, bourses, suivi des soldes, export CSV comptable et traçabilité complète des changements de tarifs (`course_price_history`) sans altérer les inscriptions déjà enregistrées.
 - **Examens & Certificats** : Création de questionnaires (QCM, choix multiple, vrai/faux, question ouverte), paramétrage des notes de passage et durées, délivrance manuelle ou révocation/réactivation de certificats vérifiables par QR Code.
-- **Notifications, Contenu du site, Utilisateurs, RBAC, Sécurité, Journaux, Paramètres** : Messagerie ciblée, édition en direct des textes publics du site, création de comptes administratifs, matrice de permissions par rôle, surveillance des incidents de sécurité, historique d'audit et paramètres globaux de l'établissement.
+- **Notifications, Contenu du site, Utilisateurs, RBAC, Sécurité, Journaux, Paramètres & Diagnostic Supabase** : Messagerie ciblée, édition en direct des textes publics du site, création de comptes administratifs, matrice de permissions par rôle, surveillance des incidents de sécurité, historique d'audit, paramètres globaux de l'établissement, diagnostic multi-table Supabase / Realtime et outil de migration d'un éventuel ancien cache `localStorage`.
 
 ---
 
