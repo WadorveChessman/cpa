@@ -28,6 +28,7 @@ export const SuperAdminSystem: React.FC<{
     saveFaq,
     createAdminUser,
     updateUserRoleAndStatus,
+    confirmUserAccessByAdmin,
     toggleRolePermission,
     saveSiteSettings,
     purgeDemoData,
@@ -410,6 +411,7 @@ export const SuperAdminSystem: React.FC<{
                   <th className="p-3.5">E-mail</th>
                   <th className="p-3.5">Rôle</th>
                   <th className="p-3.5">Actif</th>
+                  <th className="p-3.5">Accès Auth</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -447,6 +449,24 @@ export const SuperAdminSystem: React.FC<{
                             if (!res.ok) setFeedback({ ok: false, text: res.error ?? 'Impossible de modifier le statut.' });
                           }}
                         />
+                      </td>
+                      <td className="p-3.5">
+                        {!isProtectedSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await confirmUserAccessByAdmin(u.id);
+                              setFeedback(
+                                res.ok
+                                  ? { ok: true, text: `E-mail et profil confirmés pour ${u.email}.` }
+                                  : { ok: false, text: res.error ?? 'Confirmation impossible.' }
+                              );
+                            }}
+                            className="rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-xs font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                          >
+                            Confirmer e-mail
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

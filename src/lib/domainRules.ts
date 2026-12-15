@@ -1017,3 +1017,36 @@ export function classifySupabaseDiagnosticSummary(params: {
     overallHealth,
   };
 }
+
+export function formatSupabaseAuthError(
+  error: unknown,
+  defaultInvalidMessage = 'Identifiants invalides.'
+): string {
+  const errObj = (error && typeof error === 'object' ? error : {}) as {
+    code?: string;
+    error_code?: string;
+    message?: string;
+    msg?: string;
+    status?: number;
+  };
+  const code = String(errObj.error_code ?? errObj.code ?? '').toLowerCase();
+  const msg = String(errObj.message ?? errObj.msg ?? '').toLowerCase();
+
+  if (code === 'email_provider_disabled' || msg.includes('email logins are disabled')) {
+    return 'Connexion par e-mail désactivée dans votre projet Supabase : activez Authentication → Providers → Email dans votre tableau de bord Supabase.';
+  }
+  if (code === 'email_not_confirmed' || msg.includes('email not confirmed')) {
+    return 'Adresse e-mail non confirmée dans Supabase Auth : confirmez ce compte dans Authentication → Users.';
+  }
+  if (code === 'over_request_rate_limit' || errObj.status === 429 || msg.includes('rate limit')) {
+    return 'Trop de tentatives de connexion. Patientez quelques instants avant de réessayer.';
+  }
+  if (msg.includes('failed to fetch') || msg.includes('networkerror')) {
+    return 'Connexion réseau vers Supabase impossible pour le moment.';
+  }
+  if (code === 'invalid_api_key' || msg.includes('invalid api key')) {
+    return 'Clé API Supabase refusée : vérifiez VITE_SUPABASE_ANON_KEY.';
+  }
+  return defaultInvalidMessage;
+}
+

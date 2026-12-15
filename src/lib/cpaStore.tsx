@@ -57,6 +57,7 @@ import {
   computeFinancialSummary,
   createEnrollmentPriceSnapshot,
   evaluateVideoWatchProgress,
+  formatSupabaseAuthError,
   generateNextStudentCode,
   gradeExamSubmission,
   isActionAllowedOffline,
@@ -189,7 +190,7 @@ interface CpaContextValue {
     supportingDocName?: string;
     chosenModality?: CourseModalityCode;
     sessionId?: string;
-  }) => Promise<{ ok: boolean; error?: string; studentCode?: string }>;
+  }) => Promise<{ ok: boolean; error?: string; studentCode?: string; needsEmailConfirmation?: boolean }>;
   enrollExistingStudent: (input: {
     courseId: string;
     paymentPlan: 'full' | 'installments';
@@ -375,6 +376,7 @@ interface CpaContextValue {
     role: UserRole,
     isActive: boolean
   ) => Promise<MutationResult>;
+  confirmUserAccessByAdmin: (userId: string) => Promise<MutationResult>;
   toggleRolePermission: (roleSlug: UserRole, permissionCode: string) => Promise<MutationResult>;
   saveSiteSettings: (settings: SiteSettings) => Promise<MutationResult>;
   purgeDemoData: () => Promise<MutationResult>;
@@ -574,11 +576,24 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const client = getSupabaseClient();
     if (!client) return null;
 
-    const { data: profile, error } = await client
+    let { data: profile, error } = await client
       .from('profiles')
       .select('id, email, first_name, last_name, phone, address, city, country, avatar_url, role_slug, is_active, mfa_enabled, created_at')
       .eq('id', userId)
-      .single();
+      .maybeSingle();
+
+    if (!profile && (!error || error.code === 'PGRST116')) {
+      const { error: repairErr } = await client.rpc('ensure_own_profile');
+      if (!repairErr) {
+        const retried = await client
+          .from('profiles')
+          .select('id, email, first_name, last_name, phone, address, city, country, avatar_url, role_slug, is_active, mfa_enabled, created_at')
+          .eq('id', userId)
+          .maybeSingle();
+        profile = retried.data;
+        error = retried.error;
+      }
+    }
 
     if (error || !profile || !profile.is_active) {
       return null;
@@ -1507,8 +1522,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (error || !data.user) {
-      void recordSecurityRemote(client, normalized, 'login_failed', '/connexion', 'Identifiants invalides');
-      return { ok: false, error: 'Adresse e-mail ou mot de passe incorrect.' };
+      const errorMsg = formatSupabaseAuthError(error, 'Adresse e-mail ou mot de passe incorrect.');
+      void recordSecurityRemote(client, normalized, 'login_failed', '/connexion', errorMsg);
+      return { ok: false, error: errorMsg };
     }
 
     const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
@@ -1551,14 +1567,15 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (error || !data.user) {
+      const errorMsg = formatSupabaseAuthError(error, 'Identifiants Super Administrateur invalides.');
       void recordSecurityRemote(
         client,
         normalized,
         'login_failed',
         '/super-admin',
-        'Tentative de connexion Super Admin échouée'
+        errorMsg
       );
-      return { ok: false, error: 'Identifiants Super Administrateur invalides.' };
+      return { ok: false, error: errorMsg };
     }
 
     const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
@@ -1719,7 +1736,17 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           signUpError?.message?.toLowerCase().includes('already') ||
           signUpError?.message?.toLowerCase().includes('registered')
             ? 'Un compte existe déjà avec cette adresse e-mail. Connectez-vous.'
-            : parseSupabaseError(signUpError, 'Impossible de créer le compte étudiant.').userMessage,
+            : formatSupabaseAuthError(
+                signUpError,
+                parseSupabaseError(signUpError, 'Impossible de créer le compte étudiant.').userMessage
+              ),
+      };
+    }
+
+    if (Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0) {
+      return {
+        ok: false,
+        error: 'Un compte existe déjà avec cette adresse e-mail. Connectez-vous depuis la page Connexion.',
       };
     }
 
@@ -1769,7 +1796,11 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     await refreshAllData('student-registered');
-    return { ok: true, studentCode: rpcRes.studentCode ?? rpcRes.student_code };
+    return {
+      ok: true,
+      studentCode: rpcRes.studentCode ?? rpcRes.student_code,
+      needsEmailConfirmation: !signUpData.session,
+    };
   };
 
   const enrollExistingStudent: CpaContextValue['enrollExistingStudent'] = async ({
@@ -3487,7 +3518,19 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     });
     if (authErr || !authData.user) {
-      return { ok: false, error: parseSupabaseError(authErr, 'Impossible de créer le compte formateur.').userMessage };
+      return {
+        ok: false,
+        error: formatSupabaseAuthError(
+          authErr,
+          parseSupabaseError(authErr, 'Impossible de créer le compte formateur.').userMessage
+        ),
+      };
+    }
+    if (Array.isArray(authData.user.identities) && authData.user.identities.length === 0) {
+      return {
+        ok: false,
+        error: 'Un compte avec cette adresse e-mail existe déjà dans Supabase Auth.',
+      };
     }
 
     const { error: profErr } = await client.from('profiles').upsert({
@@ -3515,6 +3558,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       is_active: true,
     });
     if (instErr) return { ok: false, error: parseSupabaseError(instErr).userMessage };
+
+    await client.rpc('confirm_user_account_by_admin', { p_user_id: authData.user.id });
 
     await recordAuditRemote(client, 'INSTRUCTOR_CREATED', 'instructors', instId, { email });
     await refreshAllData('instructor-created');
@@ -4138,7 +4183,19 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       },
     });
     if (authErr || !authData.user) {
-      return { ok: false, error: parseSupabaseError(authErr, 'Impossible de créer le compte administrateur.').userMessage };
+      return {
+        ok: false,
+        error: formatSupabaseAuthError(
+          authErr,
+          parseSupabaseError(authErr, 'Impossible de créer le compte administrateur.').userMessage
+        ),
+      };
+    }
+    if (Array.isArray(authData.user.identities) && authData.user.identities.length === 0) {
+      return {
+        ok: false,
+        error: 'Un compte avec cette adresse e-mail existe déjà dans Supabase Auth.',
+      };
     }
 
     const { error: profErr } = await client.from('profiles').upsert({
@@ -4151,11 +4208,36 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     if (profErr) return { ok: false, error: parseSupabaseError(profErr).userMessage };
 
+    await client.rpc('confirm_user_account_by_admin', { p_user_id: authData.user.id });
+
     await recordAuditRemote(client, 'ADMIN_USER_CREATED', 'users', authData.user.id, {
       email,
       role: 'admin',
     });
     await refreshAllData('admin-created');
+    return { ok: true };
+  };
+
+  const confirmUserAccessByAdmin: CpaContextValue['confirmUserAccessByAdmin'] = async (userId) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Action impossible hors ligne.' };
+    }
+    const { data, error } = await client.rpc('confirm_user_account_by_admin', {
+      p_user_id: userId,
+    });
+    if (error) {
+      return { ok: false, error: parseSupabaseError(error).userMessage };
+    }
+    const res = (data ?? {}) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return {
+        ok: false,
+        error: res.error ?? 'Exécutez la migration SQL 008 dans Supabase pour activer la confirmation directe.',
+      };
+    }
+    await refreshAllData('user-confirmed-by-admin');
     return { ok: true };
   };
 
@@ -4395,6 +4477,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         replySupportMessage,
         createAdminUser,
         updateUserRoleAndStatus,
+        confirmUserAccessByAdmin,
         toggleRolePermission,
         saveSiteSettings,
         purgeDemoData,

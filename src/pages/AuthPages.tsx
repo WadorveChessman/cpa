@@ -309,6 +309,7 @@ export const RegisterPage: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [createdCode, setCreatedCode] = useState<string | null>(null);
+  const [needsEmailConfirm, setNeedsEmailConfirm] = useState(false);
 
   useEffect(() => {
     if (publishedCourses.length === 0) return;
@@ -445,6 +446,7 @@ export const RegisterPage: React.FC<{
       setError(res.error ?? 'Erreur lors de l’enregistrement.');
       return;
     }
+    setNeedsEmailConfirm(Boolean(res.needsEmailConfirmation));
     setCreatedCode(res.studentCode ?? 'Dossier validé');
   };
 
@@ -462,15 +464,21 @@ export const RegisterPage: React.FC<{
           <p className="font-mono text-2xl font-bold text-blue-700 bg-blue-50 py-3 rounded-lg border border-blue-200">
             {createdCode}
           </p>
-          <p className="text-xs text-slate-500">
-            L’accès complet aux modules payants sera activé dès validation administrative du paiement.
-          </p>
+          {needsEmailConfirm ? (
+            <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-3 leading-relaxed">
+              Vérifiez votre boîte e-mail pour confirmer votre adresse avant de vous connecter (ou contactez le secrétariat CPA pour activer votre accès).
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500">
+              L’accès complet aux modules payants sera activé dès validation administrative du paiement.
+            </p>
+          )}
           <button
             type="button"
-            onClick={() => onNavigate('/etudiant')}
+            onClick={() => onNavigate(needsEmailConfirm ? '/connexion' : '/etudiant')}
             className="w-full rounded-lg bg-blue-700 py-3 text-sm font-semibold text-white hover:bg-blue-800"
           >
-            Accéder à mon espace étudiant
+            {needsEmailConfirm ? 'Aller à la page de connexion' : 'Accéder à mon espace étudiant'}
           </button>
         </div>
       </div>

@@ -15,6 +15,7 @@ import {
   createEnrollmentPriceSnapshot,
   evaluateVideoWatchProgress,
   formatOfficialCoordinatesLine,
+  formatSupabaseAuthError,
   formatTelHref,
   generateNextStudentCode,
   getEnabledCourseModalities,
@@ -913,3 +914,26 @@ test('classifySupabaseDiagnosticSummary computes healthy, degraded, critical, an
   assert.equal(critical.overallHealth, 'critical');
   assert.equal(critical.hasRlsRecursion, true);
 });
+
+test('formatSupabaseAuthError distinguishes disabled email provider, unconfirmed email, rate limit, and invalid credentials', () => {
+  assert.equal(
+    formatSupabaseAuthError({ error_code: 'email_provider_disabled', msg: 'Email logins are disabled' }).includes('Authentication → Providers → Email'),
+    true
+  );
+  assert.equal(
+    formatSupabaseAuthError({ message: 'Email not confirmed' }).includes('non confirmée'),
+    true
+  );
+  assert.equal(
+    formatSupabaseAuthError({ status: 429, message: 'Request rate limit reached' }).includes('Trop de tentatives'),
+    true
+  );
+  assert.equal(
+    formatSupabaseAuthError(
+      { code: 'invalid_credentials', message: 'Invalid login credentials' },
+      'Identifiants Super Administrateur invalides.'
+    ),
+    'Identifiants Super Administrateur invalides.'
+  );
+});
+
