@@ -6,7 +6,7 @@ interface BeforeInstallPromptEvent extends Event {
 }
 
 export const APP_VERSION: string =
-  typeof __CPA_APP_VERSION__ !== 'undefined' ? __CPA_APP_VERSION__ : '9.0.0-dev';
+  typeof __CPA_APP_VERSION__ !== 'undefined' ? __CPA_APP_VERSION__ : '10.0.0-dev';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 let updateAvailableFlag = false;

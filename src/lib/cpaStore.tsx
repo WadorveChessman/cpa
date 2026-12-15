@@ -11,7 +11,6 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type {
   AnnouncementItem,
   AttendanceStatus,
-  AuditLog,
   Category,
   Certificate,
   Course,
@@ -27,7 +26,6 @@ import type {
   FaqItem,
   InstallmentRecord,
   Instructor,
-  LegacyLocalSummary,
   Lesson,
   MediaAsset,
   MutationResult,
@@ -40,6 +38,7 @@ import type {
   RoleConfig,
   Scholarship,
   SiteSettings,
+  StorageDiagnosticResult,
   Student,
   StudentStatus,
   SupabaseDiagnosticReport,
@@ -52,6 +51,8 @@ import type {
 import {
   canEnrollInCourse,
   checkCertificateEligibility,
+  classifySupabaseDiagnosticSummary,
+  classifyTableRlsStatus,
   computeCourseProgress,
   computeFinancialSummary,
   createEnrollmentPriceSnapshot,
@@ -72,10 +73,13 @@ import {
   uploadAssetToBucket,
   type StorageBucketName,
 } from './storageService';
-import { ALL_PERMISSIONS, createInitialCpaState } from './seedData';
+import {
+  ALL_PERMISSIONS,
+  EXPECTED_STORAGE_BUCKETS,
+  LEGACY_LOCAL_KEYS_TO_PURGE,
+} from './cpaConstants';
 import {
   getSupabaseClient,
-  hashPasswordSecure,
   isSupabaseConfigured,
   parseSupabaseError,
   supabaseProjectRef,
@@ -122,26 +126,11 @@ import {
   mapStudentRow,
   mapSupportMessageRow,
   mapTestimonialRow,
-  normalizeSiteSettings,
 } from './supabaseMappers';
 
-const LEGACY_LOCAL_STORAGE_KEY = 'cpa_platform_8_db_v1';
-const LEGACY_SESSION_KEY = 'cpa_platform_8_session_v1';
 const OFFLINE_QUEUE_KEY = 'cpa_offline_queue_v1';
-
-const LEGACY_DEMO_EMAILS = new Set([
-  'etudiant.demo@cpa-aliane.edu',
-  'formateur.demo@cpa-aliane.edu',
-]);
-
-const SEED_COURSE_IDS = new Set([
-  'course-web',
-  'course-solaire',
-  'course-auto',
-  'course-gestion',
-  'course-bureautique',
-  'course-anglais',
-]);
+const SUPABASE_CONFIG_ERROR =
+  'Base de données centrale Supabase non configurée ou indisponible. Aucune opération locale n’est autorisée.';
 
 interface SessionState {
   userId: string | null;
@@ -154,7 +143,6 @@ interface CpaContextValue {
   currentStudent: Student | null;
   currentInstructor: Instructor | null;
   sessionMfaVerified: boolean;
-  hasSuperAdminAccount: boolean;
   supabaseConnected: boolean;
   supabaseProjectRef: string;
   isInitialLoading: boolean;
@@ -163,13 +151,10 @@ interface CpaContextValue {
   lastSyncError: string | null;
   realtimeConnected: boolean;
   pendingOfflineCount: number;
-  legacyLocalSummary: LegacyLocalSummary | null;
   isPasswordRecoveryMode: boolean;
   hasPerm: (permissionCode: string) => boolean;
   refreshAllData: (reason?: string) => Promise<void>;
   runSupabaseDiagnostics: () => Promise<SupabaseDiagnosticReport>;
-  migrateLegacyLocalDataToSupabase: () => Promise<MutationResult<{ migratedCount: number }>>;
-  dismissLegacyLocalData: () => void;
   // Auth
   loginPublic: (email: string, password: string) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
   loginSuperAdmin: (
@@ -177,13 +162,6 @@ interface CpaContextValue {
     password: string,
     mfaCode?: string
   ) => Promise<{ ok: boolean; error?: string; requiresMfaSetup?: boolean }>;
-  bootstrapSuperAdmin: (input: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    password: string;
-    mfaPin: string;
-  }) => Promise<{ ok: boolean; error?: string }>;
   requestPasswordReset: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   completePasswordRecovery: (newPassword: string) => Promise<{ ok: boolean; error?: string }>;
   logout: () => void;
@@ -407,18 +385,15 @@ function isUuid(val?: string | null): boolean {
   return Boolean(val && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val));
 }
 
-function makeId(prefix = 'id'): string {
-  if (isSupabaseConfigured) {
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      return crypto.randomUUID();
-    }
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-      const r = (Math.random() * 16) | 0;
-      const v = c === 'x' ? r : (r & 0x3) | 0x8;
-      return v.toString(16);
-    });
+function makeId(_prefix = 'id'): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
   }
-  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
 }
 
 function slugify(input: string, fallback = 'element'): string {
@@ -480,92 +455,9 @@ function saveOfflineQueue(queue: PendingOfflineAction[]): void {
   }
 }
 
-function detectLegacyLocalSummary(): LegacyLocalSummary | null {
-  if (typeof localStorage === 'undefined') return null;
-  try {
-    const raw = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<CpaDatabaseState>;
-    const customCourses = (parsed.courses ?? []).filter((c) => !c.isDemo && !SEED_COURSE_IDS.has(c.id));
-    const customStudents = (parsed.students ?? []).filter(
-      (s) => !s.isDemo && !LEGACY_DEMO_EMAILS.has(s.email?.toLowerCase?.() ?? '') && s.id !== 'stu-demo-1'
-    );
-    const customEnrollments = (parsed.enrollments ?? []).filter(
-      (e) => e.id !== 'enr-demo-1' && e.studentId !== 'stu-demo-1'
-    );
-    const customPayments = (parsed.payments ?? []).filter(
-      (p) => !p.isDemo && p.id !== 'pay-demo-1' && p.studentId !== 'stu-demo-1'
-    );
-    const customCategories = (parsed.categories ?? []).filter((c) => !c.id.startsWith('cat-'));
-
-    const totalRecords =
-      customCourses.length +
-      customStudents.length +
-      customEnrollments.length +
-      customPayments.length +
-      customCategories.length;
-
-    if (totalRecords === 0) return null;
-    return {
-      coursesCount: customCourses.length,
-      studentsCount: customStudents.length,
-      enrollmentsCount: customEnrollments.length,
-      paymentsCount: customPayments.length,
-      categoriesCount: customCategories.length,
-      totalRecords,
-    };
-  } catch {
-    return null;
-  }
-}
-
-function loadLegacyLocalDb(): CpaDatabaseState {
-  try {
-    const raw = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as CpaDatabaseState;
-      if (parsed && parsed.version === 8 && Array.isArray(parsed.courses)) {
-        const defaults = createInitialCpaState();
-        return {
-          ...defaults,
-          ...parsed,
-          priceHistory: parsed.priceHistory ?? [],
-          users: (parsed.users ?? []).filter((u) => !LEGACY_DEMO_EMAILS.has(u.email.toLowerCase()) && !u.isDemo),
-          students: (parsed.students ?? []).filter((s) => !LEGACY_DEMO_EMAILS.has(s.email.toLowerCase()) && s.id !== 'stu-demo-1'),
-          siteSettings: normalizeSiteSettings(parsed.siteSettings, defaults.siteSettings),
-        };
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return { ...createInitialCpaState(), priceHistory: [] };
-}
-
-function loadLocalSession(): SessionState {
-  if (typeof localStorage === 'undefined') return { userId: null, mfaVerified: false };
-  try {
-    const raw = localStorage.getItem(LEGACY_SESSION_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SessionState;
-      if (parsed.userId === 'user-stu-1' || parsed.userId === 'user-inst-1') {
-        return { userId: null, mfaVerified: false };
-      }
-      return parsed;
-    }
-  } catch {
-    // ignore
-  }
-  return { userId: null, mfaVerified: false };
-}
-
 export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [db, setDb] = useState<CpaDatabaseState>(() =>
-    isSupabaseConfigured ? createEmptyCpaState() : loadLegacyLocalDb()
-  );
-  const [session, setSession] = useState<SessionState>(() =>
-    isSupabaseConfigured ? { userId: null, mfaVerified: false } : loadLocalSession()
-  );
+  const [db, setDb] = useState<CpaDatabaseState>(() => createEmptyCpaState());
+  const [session, setSession] = useState<SessionState>({ userId: null, mfaVerified: false });
   const [supabaseUser, setSupabaseUser] = useState<UserAccount | null>(null);
   const [supabaseStudent, setSupabaseStudent] = useState<Student | null>(null);
   const [supabaseInstructor, setSupabaseInstructor] = useState<Instructor | null>(null);
@@ -573,70 +465,59 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(isSupabaseConfigured);
   const [syncStatus, setSyncStatus] = useState<SyncHealthStatus>(
-    isSupabaseConfigured ? (isBrowserOnline() ? 'syncing' : 'offline') : 'idle'
+    isSupabaseConfigured ? (isBrowserOnline() ? 'syncing' : 'offline') : 'error'
   );
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
-  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(
+    isSupabaseConfigured ? null : SUPABASE_CONFIG_ERROR
+  );
   const [realtimeConnected, setRealtimeConnected] = useState<boolean>(false);
-  const [offlineQueue, setOfflineQueue] = useState<PendingOfflineAction[]>(() => loadOfflineQueue());
-  const [legacyLocalSummary, setLegacyLocalSummary] = useState<LegacyLocalSummary | null>(() =>
-    isSupabaseConfigured ? detectLegacyLocalSummary() : null
+  const [offlineQueue, setOfflineQueue] = useState<PendingOfflineAction[]>(() =>
+    isSupabaseConfigured ? loadOfflineQueue() : []
   );
 
   const activeUserRef = useRef<UserAccount | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
   const isFlushingQueueRef = useRef(false);
 
-  // Mode local (uniquement quand Supabase n'est PAS configuré)
+  // Purge systématique des anciennes clés localStorage v8/démo au démarrage
   useEffect(() => {
-    if (isSupabaseConfigured) return;
+    if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem(LEGACY_LOCAL_STORAGE_KEY, JSON.stringify(db));
+      for (const legacyKey of LEGACY_LOCAL_KEYS_TO_PURGE) {
+        localStorage.removeItem(legacyKey);
+      }
+      if (!isSupabaseConfigured) {
+        localStorage.removeItem(OFFLINE_QUEUE_KEY);
+      }
     } catch {
-      // storage quota guard
+      // storage access guard
     }
-  }, [db]);
+  }, []);
 
   useEffect(() => {
-    if (isSupabaseConfigured) return;
-    try {
-      localStorage.setItem(LEGACY_SESSION_KEY, JSON.stringify(session));
-    } catch {
-      // ignore
-    }
-  }, [session]);
-
-  useEffect(() => {
+    if (!isSupabaseConfigured) return;
     saveOfflineQueue(offlineQueue);
   }, [offlineQueue]);
 
   const currentUser = useMemo(() => {
-    if (isSupabaseConfigured) {
-      return supabaseUser && supabaseUser.isActive ? supabaseUser : null;
-    }
-    return db.users.find((u) => u.id === session.userId && u.isActive) ?? null;
-  }, [supabaseUser, db.users, session.userId]);
+    if (!isSupabaseConfigured) return null;
+    return supabaseUser && supabaseUser.isActive ? supabaseUser : null;
+  }, [supabaseUser]);
 
   useEffect(() => {
     activeUserRef.current = currentUser;
   }, [currentUser]);
 
   const currentStudent = useMemo(() => {
-    if (!currentUser || currentUser.role !== 'student') return null;
-    if (isSupabaseConfigured && supabaseStudent) return supabaseStudent;
-    return db.students.find((s) => s.userId === currentUser.id || s.email === currentUser.email) ?? null;
-  }, [currentUser, supabaseStudent, db.students]);
+    if (!isSupabaseConfigured || !currentUser || currentUser.role !== 'student') return null;
+    return supabaseStudent ?? null;
+  }, [currentUser, supabaseStudent]);
 
   const currentInstructor = useMemo(() => {
-    if (!currentUser || currentUser.role !== 'instructor') return null;
-    if (isSupabaseConfigured && supabaseInstructor) return supabaseInstructor;
-    return db.instructors.find((i) => i.userId === currentUser.id || i.email === currentUser.email) ?? null;
-  }, [currentUser, supabaseInstructor, db.instructors]);
-
-  const hasSuperAdminAccount = useMemo(() => {
-    if (isSupabaseConfigured) return true;
-    return db.users.some((u) => u.role === 'super_admin' && u.isActive);
-  }, [db.users]);
+    if (!isSupabaseConfigured || !currentUser || currentUser.role !== 'instructor') return null;
+    return supabaseInstructor ?? null;
+  }, [currentUser, supabaseInstructor]);
 
   const hasPerm = useCallback(
     (permissionCode: string) => {
@@ -644,27 +525,6 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return roleHasPermission(currentUser.role, permissionCode, db.roles);
     },
     [currentUser, db.roles]
-  );
-
-  const makeAudit = useCallback(
-    (
-      action: string,
-      entityType: string,
-      entityId?: string,
-      details: Record<string, unknown> = {},
-      actorOverride?: { email: string; role: string; id?: string }
-    ): AuditLog => ({
-      id: makeId('aud'),
-      actorUserId: actorOverride?.id ?? currentUser?.id,
-      actorEmail: actorOverride?.email ?? currentUser?.email ?? 'visiteur@cpa-aliane.edu',
-      actorRole: actorOverride?.role ?? currentUser?.role ?? 'anonymous',
-      action,
-      entityType,
-      entityId,
-      details,
-      createdAt: new Date().toISOString(),
-    }),
-    [currentUser]
   );
 
   const recordAuditRemote = useCallback(
@@ -977,7 +837,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setDb((prev) => ({
         ...prev,
-        version: 9,
+        version: 10,
         users: profilesRes?.data
           ? (profilesRes.data as Record<string, unknown>[]).map(mapProfileRowToUser)
           : isAuthenticated
@@ -1355,7 +1215,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!client) return;
 
     const channel = client
-      .channel(`cpa-central-sync-v8-${currentUser?.id ?? 'anon'}`)
+      .channel(`cpa-central-sync-v10-${currentUser?.id ?? 'anon'}`)
       .on('postgres_changes', { event: '*', schema: 'public' }, () => {
         scheduleDebouncedRefresh('realtime-postgres-change');
       })
@@ -1377,84 +1237,230 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [currentUser, offlineQueue.length, flushOfflineQueue]);
 
   // ============================================================================
-  // DIAGNOSTIC SUPABASE EN LECTURE SEULE & MIGRATION HÉRITAGE LOCAL
+  // DIAGNOSTIC SUPABASE EN 1 CLIC (BASE CENTRALE, AUTH, RLS, REALTIME, STORAGE)
   // ============================================================================
 
   const runSupabaseDiagnostics = useCallback(async (): Promise<SupabaseDiagnosticReport> => {
     const client = getSupabaseClient();
-    const tablesToCheck: { table: string; label: string }[] = [
-      { table: 'site_settings', label: 'Paramètres CPA' },
-      { table: 'categories', label: 'Catégories' },
-      { table: 'instructors', label: 'Formateurs' },
-      { table: 'courses', label: 'Formations' },
-      { table: 'course_modules', label: 'Modules' },
-      { table: 'lessons', label: 'Leçons' },
-      { table: 'course_modalities', label: 'Modalités formations' },
-      { table: 'course_sessions', label: 'Sessions / Cohortes' },
-      { table: 'learning_entitlements', label: 'Droits d’accès LMS' },
-      { table: 'student_attendance', label: 'Présences' },
-      { table: 'media_assets', label: 'Bibliothèque médias' },
-      { table: 'students', label: 'Étudiants' },
-      { table: 'enrollments', label: 'Inscriptions' },
-      { table: 'installments', label: 'Échéanciers' },
-      { table: 'payments', label: 'Paiements' },
-      { table: 'certificates', label: 'Certificats' },
-      { table: 'announcements', label: 'Annonces ciblées' },
-      { table: 'faqs', label: 'FAQ' },
-      { table: 'news', label: 'Actualités' },
-      { table: 'testimonials', label: 'Témoignages' },
-      { table: 'course_price_history', label: 'Historique tarifs' },
-      { table: 'newsletter_subscribers', label: 'Newsletter' },
-      { table: 'notification_templates', label: 'Modèles notifications' },
-      { table: 'audit_logs', label: 'Journal d’audit' },
+    const expectedBuckets = [...EXPECTED_STORAGE_BUCKETS];
+    const tablesToCheck: Array<{
+      table: string;
+      label: string;
+      category: TableDiagnosticResult['category'];
+    }> = [
+      // Sécurité & Auth
+      { table: 'roles', label: 'Rôles RBAC', category: 'Sécurité & Auth' },
+      { table: 'permissions', label: 'Permissions RBAC', category: 'Sécurité & Auth' },
+      { table: 'role_permissions', label: 'Matrice RBAC', category: 'Sécurité & Auth' },
+      { table: 'profiles', label: 'Profils utilisateurs', category: 'Sécurité & Auth' },
+      { table: 'auth_security_events', label: 'Événements de sécurité', category: 'Sécurité & Auth' },
+      { table: 'audit_logs', label: 'Journal d’audit', category: 'Sécurité & Auth' },
+      // Catalogue & LMS
+      { table: 'categories', label: 'Catégories', category: 'Catalogue & LMS' },
+      { table: 'instructors', label: 'Formateurs', category: 'Catalogue & LMS' },
+      { table: 'instructor_courses', label: 'Affectations cours', category: 'Catalogue & LMS' },
+      { table: 'courses', label: 'Formations', category: 'Catalogue & LMS' },
+      { table: 'course_modalities', label: 'Modalités formations', category: 'Catalogue & LMS' },
+      { table: 'course_sessions', label: 'Sessions / Cohortes', category: 'Catalogue & LMS' },
+      { table: 'instructor_sessions', label: 'Affectations sessions', category: 'Catalogue & LMS' },
+      { table: 'instructor_assignment_logs', label: 'Historique affectations', category: 'Catalogue & LMS' },
+      { table: 'course_price_history', label: 'Historique tarifs', category: 'Catalogue & LMS' },
+      { table: 'course_modules', label: 'Modules pédagogiques', category: 'Catalogue & LMS' },
+      { table: 'lessons', label: 'Leçons', category: 'Catalogue & LMS' },
+      { table: 'lesson_resources', label: 'Ressources leçons', category: 'Catalogue & LMS' },
+      { table: 'media_assets', label: 'Bibliothèque médias', category: 'Catalogue & LMS' },
+      { table: 'lesson_progress', label: 'Progression LMS', category: 'Catalogue & LMS' },
+      { table: 'exams', label: 'Examens', category: 'Catalogue & LMS' },
+      { table: 'questions', label: 'Questions examens', category: 'Catalogue & LMS' },
+      { table: 'exam_attempts', label: 'Tentatives examens', category: 'Catalogue & LMS' },
+      { table: 'answers', label: 'Réponses examens', category: 'Catalogue & LMS' },
+      { table: 'exam_results', label: 'Résultats examens', category: 'Catalogue & LMS' },
+      // Finances & Certificats
+      { table: 'students', label: 'Étudiants', category: 'Finances & Certificats' },
+      { table: 'enrollments', label: 'Inscriptions', category: 'Finances & Certificats' },
+      { table: 'learning_entitlements', label: 'Droits d’accès LMS', category: 'Finances & Certificats' },
+      { table: 'student_attendance', label: 'Présences sessions', category: 'Finances & Certificats' },
+      { table: 'payment_methods', label: 'Méthodes de paiement', category: 'Finances & Certificats' },
+      { table: 'discounts', label: 'Codes promo', category: 'Finances & Certificats' },
+      { table: 'scholarships', label: 'Bourses', category: 'Finances & Certificats' },
+      { table: 'installments', label: 'Échéanciers', category: 'Finances & Certificats' },
+      { table: 'payments', label: 'Paiements', category: 'Finances & Certificats' },
+      { table: 'certificates', label: 'Certificats', category: 'Finances & Certificats' },
+      { table: 'certificate_verifications', label: 'Vérifications QR', category: 'Finances & Certificats' },
+      // Contenu & Audit
+      { table: 'site_settings', label: 'Paramètres CPA', category: 'Contenu & Audit' },
+      { table: 'notifications', label: 'Notifications', category: 'Contenu & Audit' },
+      { table: 'notification_templates', label: 'Modèles notifications', category: 'Contenu & Audit' },
+      { table: 'announcements', label: 'Annonces ciblées', category: 'Contenu & Audit' },
+      { table: 'testimonials', label: 'Témoignages', category: 'Contenu & Audit' },
+      { table: 'news', label: 'Actualités', category: 'Contenu & Audit' },
+      { table: 'faqs', label: 'FAQ', category: 'Contenu & Audit' },
+      { table: 'partners', label: 'Partenaires', category: 'Contenu & Audit' },
+      { table: 'support_messages', label: 'Messages support', category: 'Contenu & Audit' },
+      { table: 'newsletter_subscribers', label: 'Abonnés newsletter', category: 'Contenu & Audit' },
     ];
 
-    if (!client) {
+    if (!client || !isSupabaseConfigured) {
+      const unconfiguredTables: TableDiagnosticResult[] = tablesToCheck.map(({ table, label, category }) => ({
+        table,
+        label,
+        category,
+        ok: false,
+        rlsState: 'not_configured',
+        errorCode: 'NOT_CONFIGURED',
+        errorMessage: SUPABASE_CONFIG_ERROR,
+      }));
+      const storage: StorageDiagnosticResult = {
+        checked: false,
+        ok: false,
+        expectedBuckets,
+        accessibleBuckets: [],
+        missingOrInaccessibleBuckets: expectedBuckets,
+        errorMessage: SUPABASE_CONFIG_ERROR,
+      };
       return {
         checkedAt: new Date().toISOString(),
-        projectRef: 'local',
-        supabaseUrlHost: 'non configuré',
-        authenticatedRole: currentUser?.role ?? 'local',
+        isConfigured: false,
+        projectRef: 'non-configure',
+        supabaseUrlHost: 'Variables VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY absentes',
+        databaseReachable: false,
+        authSessionActive: false,
+        authenticatedRole: 'non_configure',
+        verifiedProfileFound: false,
+        verifiedProfileRole: null,
+        superAdminCount: null,
         realtimeConnected: false,
-        tables: [],
-        summary: {
-          okCount: 0,
-          errorCount: 0,
-          hasRlsRecursion: false,
-          hasGrantError: false,
-          hasMissingTables: false,
-        },
+        storage,
+        tables: unconfiguredTables,
+        summary: classifySupabaseDiagnosticSummary({
+          isConfigured: false,
+          databaseReachable: false,
+          tables: unconfiguredTables,
+          storageOk: false,
+        }),
       };
     }
 
-    const results: TableDiagnosticResult[] = await Promise.all(
-      tablesToCheck.map(async ({ table, label }) => {
+    const { data: sessionData } = await client.auth.getSession();
+    const sessionUser = sessionData.session?.user ?? null;
+    let verifiedProfileRole: UserRole | null = null;
+    let verifiedProfileFound = false;
+    let superAdminCount: number | null = null;
+
+    if (sessionUser) {
+      const { data: prof } = await client
+        .from('profiles')
+        .select('id, role_slug, is_active')
+        .eq('id', sessionUser.id)
+        .maybeSingle();
+      if (prof && (prof as { is_active?: boolean }).is_active !== false) {
+        verifiedProfileFound = true;
+        verifiedProfileRole = String((prof as { role_slug?: string }).role_slug ?? '') as UserRole;
+        if (verifiedProfileRole === 'super_admin') {
+          const { count } = await client
+            .from('profiles')
+            .select('id', { count: 'exact', head: true })
+            .eq('role_slug', 'super_admin')
+            .eq('is_active', true);
+          superAdminCount = count ?? null;
+        }
+      }
+    }
+
+    const storageCheckPromise = (async (): Promise<StorageDiagnosticResult> => {
+      try {
+        const listRes = await client.storage.listBuckets();
+        const listedNames = new Set((listRes.data ?? []).map((b) => b.name));
+        const accessibleBuckets: string[] = [];
+        const missingOrInaccessibleBuckets: string[] = [];
+
+        await Promise.all(
+          expectedBuckets.map(async (bucket) => {
+            if (listedNames.has(bucket)) {
+              accessibleBuckets.push(bucket);
+              return;
+            }
+            const probe = await client.storage.from(bucket).list('', { limit: 1 });
+            if (!probe.error) {
+              accessibleBuckets.push(bucket);
+            } else {
+              missingOrInaccessibleBuckets.push(bucket);
+            }
+          })
+        );
+
+        return {
+          checked: true,
+          ok: missingOrInaccessibleBuckets.length === 0,
+          expectedBuckets,
+          accessibleBuckets,
+          missingOrInaccessibleBuckets,
+          listingRestrictedByPolicy: Boolean(listRes.error) || listedNames.size === 0,
+          errorMessage: listRes.error?.message,
+        };
+      } catch (err) {
+        return {
+          checked: true,
+          ok: false,
+          expectedBuckets,
+          accessibleBuckets: [],
+          missingOrInaccessibleBuckets: expectedBuckets,
+          errorMessage: parseSupabaseError(err).userMessage,
+        };
+      }
+    })();
+
+    const tableResultsPromise = Promise.all(
+      tablesToCheck.map(async ({ table, label, category }): Promise<TableDiagnosticResult> => {
+        const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
         try {
           const res = await client.from(table).select('*', { count: 'exact', head: true });
+          const latencyMs = Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started);
           if (res.error) {
             const parsed = parseSupabaseError(res.error);
-            return {
-              table,
-              label,
+            const rlsState = classifyTableRlsStatus({
               ok: false,
               statusCode: res.status,
               errorCode: parsed.code,
+              errorMessage: parsed.technicalHint || parsed.userMessage,
+              isConfigured: true,
+            });
+            return {
+              table,
+              label,
+              category,
+              ok: false,
+              rlsState,
+              statusCode: res.status,
+              errorCode: parsed.code,
               errorMessage: parsed.userMessage,
+              latencyMs,
             };
           }
           return {
             table,
             label,
+            category,
             ok: true,
+            rlsState: 'accessible',
             statusCode: res.status,
             rowCount: res.count ?? 0,
+            latencyMs,
           };
         } catch (err) {
           const parsed = parseSupabaseError(err);
+          const rlsState = classifyTableRlsStatus({
+            ok: false,
+            errorCode: parsed.code,
+            errorMessage: parsed.technicalHint || parsed.userMessage,
+            isConfigured: true,
+          });
           return {
             table,
             label,
+            category,
             ok: false,
+            rlsState,
             errorCode: parsed.code,
             errorMessage: parsed.userMessage,
           };
@@ -1462,330 +1468,141 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       })
     );
 
+    const [storage, results] = await Promise.all([storageCheckPromise, tableResultsPromise]);
+    const databaseReachable = results.some((r) => r.ok || r.rlsState !== 'network_error');
+
     return {
       checkedAt: new Date().toISOString(),
+      isConfigured: true,
       projectRef: supabaseProjectRef,
       supabaseUrlHost,
-      authenticatedRole: currentUser?.role ?? 'anon',
+      databaseReachable,
+      authSessionActive: Boolean(sessionUser),
+      authUserId: sessionUser?.id,
+      authEmail: sessionUser?.email ?? undefined,
+      authenticatedRole: verifiedProfileRole ?? currentUser?.role ?? 'anon',
+      verifiedProfileFound,
+      verifiedProfileRole,
+      superAdminCount,
       realtimeConnected,
+      storage,
       tables: results,
-      summary: {
-        okCount: results.filter((r) => r.ok).length,
-        errorCount: results.filter((r) => !r.ok).length,
-        hasRlsRecursion: results.some((r) => r.errorCode === '42P17'),
-        hasGrantError: results.some((r) => r.errorCode === '42501'),
-        hasMissingTables: results.some((r) => r.errorCode === 'PGRST205'),
-      },
+      summary: classifySupabaseDiagnosticSummary({
+        isConfigured: true,
+        databaseReachable,
+        tables: results,
+        storageOk: storage.ok,
+      }),
     };
   }, [currentUser?.role, realtimeConnected]);
 
-  const migrateLegacyLocalDataToSupabase = useCallback(async (): Promise<
-    MutationResult<{ migratedCount: number }>
-  > => {
-    const client = getSupabaseClient();
-    if (!client || currentUser?.role !== 'super_admin') {
-      return { ok: false, error: 'Seul le Super Administrateur connecté à Supabase peut exécuter cette migration.' };
-    }
-    if (!isBrowserOnline()) {
-      return { ok: false, error: 'Action impossible hors ligne.' };
-    }
-
-    try {
-      const raw = localStorage.getItem(LEGACY_LOCAL_STORAGE_KEY);
-      if (!raw) {
-        setLegacyLocalSummary(null);
-        return { ok: true, data: { migratedCount: 0 } };
-      }
-      const parsed = JSON.parse(raw) as Partial<CpaDatabaseState>;
-      let migratedCount = 0;
-
-      const customCategories = (parsed.categories ?? []).filter((c) => !c.id.startsWith('cat-'));
-      for (const cat of customCategories) {
-        const catId = isUuid(cat.id) ? cat.id : makeId('cat');
-        const { error } = await client.from('categories').upsert(
-          {
-            id: catId,
-            name: cat.name,
-            slug: slugify(cat.slug || cat.name, 'categorie'),
-            description: cat.description ?? '',
-            icon_name: cat.iconName ?? 'Layers',
-            display_order: cat.displayOrder ?? 1,
-            is_active: cat.isActive ?? true,
-          },
-          { onConflict: 'slug' }
-        );
-        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-        migratedCount += 1;
-      }
-
-      const customCourses = (parsed.courses ?? []).filter((c) => !c.isDemo && !SEED_COURSE_IDS.has(c.id));
-      for (const crs of customCourses) {
-        const crsId = isUuid(crs.id) ? crs.id : makeId('crs');
-        const { error } = await client.from('courses').upsert(
-          mapCourseToRow({
-            ...crs,
-            id: crsId,
-            categoryId: isUuid(crs.categoryId) ? crs.categoryId : '',
-            instructorId: isUuid(crs.instructorId) ? crs.instructorId : '',
-          }),
-          { onConflict: 'code' }
-        );
-        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-        migratedCount += 1;
-      }
-
-      const customStudents = (parsed.students ?? []).filter(
-        (s) => !s.isDemo && !LEGACY_DEMO_EMAILS.has(s.email?.toLowerCase?.() ?? '') && s.id !== 'stu-demo-1'
-      );
-      for (const st of customStudents) {
-        const stId = isUuid(st.id) ? st.id : makeId('stu');
-        const { error } = await client.from('students').upsert(
-          {
-            id: stId,
-            student_code: st.studentCode,
-            first_name: st.firstName,
-            last_name: st.lastName,
-            birth_date: st.birthDate || null,
-            gender: st.gender || null,
-            phone: st.phone,
-            email: st.email.toLowerCase(),
-            address: st.address,
-            city: st.city,
-            country: st.country,
-            education_level: st.educationLevel,
-            status: st.status,
-            is_demo: false,
-          },
-          { onConflict: 'email' }
-        );
-        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-        migratedCount += 1;
-      }
-
-      await recordAuditRemote(client, 'LEGACY_LOCAL_DATA_MIGRATED', 'platform', undefined, {
-        migratedCount,
-      });
-      localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
-      setLegacyLocalSummary(null);
-      await refreshAllData('legacy-migrated');
-      return { ok: true, data: { migratedCount } };
-    } catch (err) {
-      return { ok: false, error: parseSupabaseError(err).userMessage };
-    }
-  }, [currentUser?.role, recordAuditRemote, refreshAllData]);
-
-  const dismissLegacyLocalData = useCallback(() => {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem(LEGACY_LOCAL_STORAGE_KEY);
-    }
-    setLegacyLocalSummary(null);
-  }, []);
-
   // ============================================================================
-  // AUTHENTIFICATION
+  // AUTHENTIFICATION (100% SUPABASE AUTH — AUCUN REPLI LOCAL)
   // ============================================================================
 
   const loginPublic: CpaContextValue['loginPublic'] = async (email, password) => {
     const normalized = email.trim().toLowerCase();
     const client = getSupabaseClient();
-
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Connexion impossible hors ligne.' };
-      }
-      const { data, error } = await client.auth.signInWithPassword({
-        email: normalized,
-        password,
-      });
-
-      if (error || !data.user) {
-        void recordSecurityRemote(client, normalized, 'login_failed', '/connexion', 'Identifiants invalides');
-        return { ok: false, error: 'Adresse e-mail ou mot de passe incorrect.' };
-      }
-
-      const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
-      if (!verifiedProfile) {
-        await client.auth.signOut();
-        return { ok: false, error: 'Ce compte est suspendu ou ne dispose pas de profil actif.' };
-      }
-
-      activeUserRef.current = verifiedProfile;
-      setSupabaseUser(verifiedProfile);
-      setSession({
-        userId: verifiedProfile.id,
-        mfaVerified: verifiedProfile.role === 'super_admin',
-      });
-
-      const route =
-        verifiedProfile.role === 'super_admin'
-          ? '/super-admin'
-          : verifiedProfile.role === 'instructor'
-            ? '/formateur'
-            : '/etudiant';
-      void recordSecurityRemote(client, verifiedProfile.email, 'login_success', route, undefined, verifiedProfile.id);
-      await refreshAllData('login-public');
-
-      return { ok: true, role: verifiedProfile.role };
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
     }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Connexion impossible hors ligne.' };
+    }
+    const { data, error } = await client.auth.signInWithPassword({
+      email: normalized,
+      password,
+    });
 
-    // Mode local sans Supabase
-    const user = db.users.find((u) => u.email.toLowerCase() === normalized);
-    const hash = await hashPasswordSecure(password);
-
-    if (!user || user.passwordHash !== hash) {
-      setDb((prev) => ({
-        ...prev,
-        securityEvents: [
-          {
-            id: makeId('sec'),
-            userEmail: normalized,
-            eventType: 'login_failed',
-            targetRoute: '/connexion',
-            details: 'Identifiants invalides',
-            createdAt: new Date().toISOString(),
-          },
-          ...prev.securityEvents,
-        ],
-      }));
+    if (error || !data.user) {
+      void recordSecurityRemote(client, normalized, 'login_failed', '/connexion', 'Identifiants invalides');
       return { ok: false, error: 'Adresse e-mail ou mot de passe incorrect.' };
     }
 
-    if (!user.isActive) {
-      return { ok: false, error: 'Ce compte a été suspendu par l’administration.' };
+    const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
+    if (!verifiedProfile) {
+      await client.auth.signOut();
+      return { ok: false, error: 'Ce compte est suspendu ou ne dispose pas de profil actif.' };
     }
 
-    if (user.role === 'admin') {
-      return { ok: false, error: 'Les comptes d’administration standards n’ont pas accès à cet espace.' };
-    }
-
+    activeUserRef.current = verifiedProfile;
+    setSupabaseUser(verifiedProfile);
     setSession({
-      userId: user.id,
-      mfaVerified: user.role === 'super_admin' && !user.mfaEnabled,
+      userId: verifiedProfile.id,
+      mfaVerified: verifiedProfile.role === 'super_admin',
     });
-    return { ok: true, role: user.role };
+
+    const route =
+      verifiedProfile.role === 'super_admin'
+        ? '/super-admin'
+        : verifiedProfile.role === 'instructor'
+          ? '/formateur'
+          : '/etudiant';
+    void recordSecurityRemote(client, verifiedProfile.email, 'login_success', route, undefined, verifiedProfile.id);
+    await refreshAllData('login-public');
+
+    return { ok: true, role: verifiedProfile.role };
   };
 
-  const loginSuperAdmin: CpaContextValue['loginSuperAdmin'] = async (email, password, mfaCode) => {
+  const loginSuperAdmin: CpaContextValue['loginSuperAdmin'] = async (email, password) => {
     const normalized = email.trim().toLowerCase();
     const client = getSupabaseClient();
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Connexion Super Admin impossible hors ligne.' };
+    }
+    const { data, error } = await client.auth.signInWithPassword({
+      email: normalized,
+      password,
+    });
 
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Connexion Super Admin impossible hors ligne.' };
-      }
-      const { data, error } = await client.auth.signInWithPassword({
-        email: normalized,
-        password,
-      });
-
-      if (error || !data.user) {
-        void recordSecurityRemote(
-          client,
-          normalized,
-          'login_failed',
-          '/super-admin',
-          'Tentative de connexion Super Admin échouée'
-        );
-        return { ok: false, error: 'Identifiants Super Administrateur invalides.' };
-      }
-
-      const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
-      if (!verifiedProfile || !verifiedProfile.isActive) {
-        await client.auth.signOut();
-        return { ok: false, error: 'Compte désactivé ou introuvable.' };
-      }
-
-      if (verifiedProfile.role !== 'super_admin') {
-        await client.auth.signOut();
-        activeUserRef.current = null;
-        setSupabaseUser(null);
-        void recordSecurityRemote(
-          client,
-          verifiedProfile.email,
-          'unauthorized_access_attempt',
-          '/super-admin',
-          `Compte de rôle ${verifiedProfile.role} refusé sur /super-admin`,
-          verifiedProfile.id
-        );
-        return { ok: false, error: 'Accès refusé : seul le compte Super Administrateur est autorisé.' };
-      }
-
-      activeUserRef.current = verifiedProfile;
-      setSupabaseUser(verifiedProfile);
-      setSession({ userId: verifiedProfile.id, mfaVerified: true });
+    if (error || !data.user) {
       void recordSecurityRemote(
         client,
-        verifiedProfile.email,
-        'login_success',
+        normalized,
+        'login_failed',
         '/super-admin',
-        undefined,
-        verifiedProfile.id
+        'Tentative de connexion Super Admin échouée'
       );
-      await refreshAllData('login-super-admin');
-
-      return { ok: true };
-    }
-
-    // Mode local
-    const user = db.users.find((u) => u.email.toLowerCase() === normalized);
-    const hash = await hashPasswordSecure(password);
-
-    if (!user || user.passwordHash !== hash || user.role !== 'super_admin' || !user.isActive) {
       return { ok: false, error: 'Identifiants Super Administrateur invalides.' };
     }
 
-    if (db.siteSettings.requireMfaForAdmins && user.mfaEnabled && user.mfaCode) {
-      if (!mfaCode || mfaCode.trim() !== user.mfaCode) {
-        return { ok: false, error: 'Code de sécurité MFA invalide.' };
-      }
+    const verifiedProfile = await fetchVerifiedSupabaseProfile(data.user.id);
+    if (!verifiedProfile || !verifiedProfile.isActive) {
+      await client.auth.signOut();
+      return { ok: false, error: 'Compte désactivé ou introuvable.' };
     }
 
-    setSession({ userId: user.id, mfaVerified: true });
-    return { ok: true };
-  };
-
-  const bootstrapSuperAdmin: CpaContextValue['bootstrapSuperAdmin'] = async ({
-    firstName,
-    lastName,
-    email,
-    password,
-    mfaPin,
-  }) => {
-    if (isSupabaseConfigured) {
-      return {
-        ok: false,
-        error: 'Le compte Super Administrateur est géré dans Supabase Auth et ne peut pas être recréé ici.',
-      };
+    if (verifiedProfile.role !== 'super_admin') {
+      await client.auth.signOut();
+      activeUserRef.current = null;
+      setSupabaseUser(null);
+      void recordSecurityRemote(
+        client,
+        verifiedProfile.email,
+        'unauthorized_access_attempt',
+        '/super-admin',
+        `Compte de rôle ${verifiedProfile.role} refusé sur /super-admin`,
+        verifiedProfile.id
+      );
+      return { ok: false, error: 'Accès refusé : seul le compte Super Administrateur est autorisé.' };
     }
-    if (hasSuperAdminAccount) return { ok: false, error: 'Un Super Administrateur existe déjà.' };
-    if (password.length < 8) return { ok: false, error: 'Le mot de passe doit contenir au moins 8 caractères.' };
-    if (!/^\d{6}$/.test(mfaPin)) return { ok: false, error: 'Le code MFA doit comporter exactement 6 chiffres.' };
 
-    const normalized = email.trim().toLowerCase();
-    const hash = await hashPasswordSecure(password);
-    const newId = makeId('sa');
-    const now = new Date().toISOString();
+    activeUserRef.current = verifiedProfile;
+    setSupabaseUser(verifiedProfile);
+    setSession({ userId: verifiedProfile.id, mfaVerified: true });
+    void recordSecurityRemote(
+      client,
+      verifiedProfile.email,
+      'login_success',
+      '/super-admin',
+      undefined,
+      verifiedProfile.id
+    );
+    await refreshAllData('login-super-admin');
 
-    setDb((prev) => ({
-      ...prev,
-      users: [
-        {
-          id: newId,
-          email: normalized,
-          passwordHash: hash,
-          firstName: firstName.trim(),
-          lastName: lastName.trim(),
-          role: 'super_admin',
-          isActive: true,
-          mfaEnabled: true,
-          mfaCode: mfaPin,
-          createdAt: now,
-          lastLoginAt: now,
-        },
-        ...prev.users,
-      ],
-    }));
-    setSession({ userId: newId, mfaVerified: true });
     return { ok: true };
   };
 
@@ -1795,28 +1612,24 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Veuillez saisir une adresse électronique valide.' };
     }
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Action impossible hors ligne.' };
-      }
-      const { error } = await client.auth.resetPasswordForEmail(normalized, {
-        redirectTo: getRecoveryRedirectUrl(),
-      });
-      if (error) {
-        return {
-          ok: false,
-          error: 'Impossible d’envoyer la demande de réinitialisation pour le moment.',
-        };
-      }
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Action impossible hors ligne.' };
+    }
+    const { error } = await client.auth.resetPasswordForEmail(normalized, {
+      redirectTo: getRecoveryRedirectUrl(),
+    });
+    if (error) {
       return {
-        ok: true,
-        message: 'Si un compte correspond à cette adresse, un lien de réinitialisation vient d’être envoyé.',
+        ok: false,
+        error: 'Impossible d’envoyer la demande de réinitialisation pour le moment.',
       };
     }
-
     return {
       ok: true,
-      message: `Demande enregistrée. Contactez le secrétariat du CPA au ${db.siteSettings.phone}.`,
+      message: 'Si un compte correspond à cette adresse, un lien de réinitialisation vient d’être envoyé.',
     };
   };
 
@@ -1826,7 +1639,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const client = getSupabaseClient();
     if (!client) {
-      return { ok: false, error: 'Réinitialisation en ligne indisponible en mode hors connexion.' };
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
     }
     const { error } = await client.auth.updateUser({ password: newPassword });
     if (error) {
@@ -1861,31 +1674,15 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const logUnauthorizedAccess = (route: string) => {
     const client = getSupabaseClient();
-    if (client) {
-      void recordSecurityRemote(
-        client,
-        currentUser?.email ?? 'anonyme',
-        'unauthorized_access_attempt',
-        route,
-        `Rôle actuel : ${currentUser?.role ?? 'non connecté'}`,
-        currentUser?.id
-      );
-      return;
-    }
-    setDb((prev) => ({
-      ...prev,
-      securityEvents: [
-        {
-          id: makeId('sec'),
-          userEmail: currentUser?.email ?? 'anonyme',
-          eventType: 'unauthorized_access_attempt',
-          targetRoute: route,
-          details: `Rôle actuel : ${currentUser?.role ?? 'non connecté'}`,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.securityEvents,
-      ],
-    }));
+    if (!client) return;
+    void recordSecurityRemote(
+      client,
+      currentUser?.email ?? 'anonyme',
+      'unauthorized_access_attempt',
+      route,
+      `Rôle actuel : ${currentUser?.role ?? 'non connecté'}`,
+      currentUser?.id
+    );
   };
 
   // ============================================================================
@@ -1904,198 +1701,83 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Inscription impossible hors ligne : vérifiez votre connexion Internet.' };
-      }
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Inscription impossible hors ligne : vérifiez votre connexion Internet.' };
+    }
 
-      const { data: signUpData, error: signUpError } = await client.auth.signUp({
-        email,
-        password: input.password,
-        options: {
-          data: {
-            first_name: input.firstName.trim(),
-            last_name: input.lastName.trim(),
-            role_slug: 'student',
-          },
+    const { data: signUpData, error: signUpError } = await client.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        data: {
+          first_name: input.firstName.trim(),
+          last_name: input.lastName.trim(),
+          role_slug: 'student',
         },
-      });
+      },
+    });
 
-      if (signUpError || !signUpData.user) {
-        return {
-          ok: false,
-          error:
-            signUpError?.message?.toLowerCase().includes('already') ||
-            signUpError?.message?.toLowerCase().includes('registered')
-              ? 'Un compte existe déjà avec cette adresse e-mail. Connectez-vous.'
-              : parseSupabaseError(signUpError, 'Impossible de créer le compte étudiant.').userMessage,
-        };
-      }
-
-      const { data: rpcData, error: rpcError } = await client.rpc('register_student_dossier', {
-        p_user_id: signUpData.user.id,
-        p_email: email,
-        p_first_name: input.firstName.trim(),
-        p_last_name: input.lastName.trim(),
-        p_birth_date: input.birthDate || null,
-        p_gender: input.gender || null,
-        p_phone: input.phone.trim(),
-        p_address: input.address.trim(),
-        p_city: input.city.trim(),
-        p_country: input.country.trim(),
-        p_education_level: input.educationLevel,
-        p_supporting_doc_name: input.supportingDocName?.trim() || null,
-        p_course_id: course.id,
-        p_payment_plan: input.paymentPlan,
-        p_discount_code: input.discountCode?.trim() || null,
-        p_payment_method_code: input.paymentMethodCode || null,
-        p_payment_amount: input.paymentAmount && input.paymentAmount > 0 ? input.paymentAmount : null,
-        p_transaction_ref: input.transactionRef?.trim() || null,
-        p_chosen_modality: input.chosenModality || null,
-        p_session_id: isUuid(input.sessionId) ? input.sessionId : null,
-      });
-
-      if (rpcError) {
-        return { ok: false, error: parseSupabaseError(rpcError).userMessage };
-      }
-      const rpcRes = (rpcData ?? {}) as {
-        ok?: boolean;
-        error?: string;
-        studentCode?: string;
-        student_code?: string;
+    if (signUpError || !signUpData.user) {
+      return {
+        ok: false,
+        error:
+          signUpError?.message?.toLowerCase().includes('already') ||
+          signUpError?.message?.toLowerCase().includes('registered')
+            ? 'Un compte existe déjà avec cette adresse e-mail. Connectez-vous.'
+            : parseSupabaseError(signUpError, 'Impossible de créer le compte étudiant.').userMessage,
       };
-      if (!rpcRes.ok) {
-        return { ok: false, error: rpcRes.error || 'Échec de création du dossier étudiant dans Supabase.' };
-      }
-
-      if (signUpData.session?.user) {
-        const verified = await fetchVerifiedSupabaseProfile(signUpData.session.user.id);
-        if (verified) {
-          activeUserRef.current = verified;
-          setSupabaseUser(verified);
-          setSession({ userId: verified.id, mfaVerified: false });
-        }
-      }
-
-      await refreshAllData('student-registered');
-      return { ok: true, studentCode: rpcRes.studentCode ?? rpcRes.student_code };
     }
 
-    // Mode local
-    if (db.users.some((u) => u.email.toLowerCase() === email)) {
-      return { ok: false, error: 'Un compte existe déjà avec cette adresse e-mail. Connectez-vous.' };
+    const { data: rpcData, error: rpcError } = await client.rpc('register_student_dossier', {
+      p_user_id: signUpData.user.id,
+      p_email: email,
+      p_first_name: input.firstName.trim(),
+      p_last_name: input.lastName.trim(),
+      p_birth_date: input.birthDate || null,
+      p_gender: input.gender || null,
+      p_phone: input.phone.trim(),
+      p_address: input.address.trim(),
+      p_city: input.city.trim(),
+      p_country: input.country.trim(),
+      p_education_level: input.educationLevel,
+      p_supporting_doc_name: input.supportingDocName?.trim() || null,
+      p_course_id: course.id,
+      p_payment_plan: input.paymentPlan,
+      p_discount_code: input.discountCode?.trim() || null,
+      p_payment_method_code: input.paymentMethodCode || null,
+      p_payment_amount: input.paymentAmount && input.paymentAmount > 0 ? input.paymentAmount : null,
+      p_transaction_ref: input.transactionRef?.trim() || null,
+      p_chosen_modality: input.chosenModality || null,
+      p_session_id: isUuid(input.sessionId) ? input.sessionId : null,
+    });
+
+    if (rpcError) {
+      return { ok: false, error: parseSupabaseError(rpcError).userMessage };
     }
-    const passwordHash = await hashPasswordSecure(input.password);
-    const now = new Date().toISOString();
-    const userId = makeId('usr');
-    const studentId = makeId('stu');
-    const studentCode = generateNextStudentCode(db.students.map((s) => s.studentCode));
-    const discount = input.discountCode
-      ? db.discounts.find((d) => d.code.toUpperCase() === input.discountCode!.trim().toUpperCase())
-      : undefined;
-    const summary = computeFinancialSummary({ course, discount, paidAmount: 0 });
-    const snapshot = createEnrollmentPriceSnapshot(course, summary);
-    const isFree = summary.netTotalDue === 0;
-    const autoApprove = db.siteSettings.autoApproveEnrollments && isFree;
-
-    const newUser: UserAccount = {
-      id: userId,
-      email,
-      passwordHash,
-      firstName: input.firstName.trim(),
-      lastName: input.lastName.trim(),
-      phone: input.phone.trim(),
-      address: input.address.trim(),
-      city: input.city.trim(),
-      country: input.country.trim(),
-      role: 'student',
-      isActive: true,
-      mfaEnabled: false,
-      createdAt: now,
-      lastLoginAt: now,
+    const rpcRes = (rpcData ?? {}) as {
+      ok?: boolean;
+      error?: string;
+      studentCode?: string;
+      student_code?: string;
     };
-    const newStudent: Student = {
-      id: studentId,
-      userId,
-      studentCode,
-      firstName: input.firstName.trim(),
-      lastName: input.lastName.trim(),
-      birthDate: input.birthDate,
-      gender: input.gender,
-      phone: input.phone.trim(),
-      email,
-      address: input.address.trim(),
-      city: input.city.trim(),
-      country: input.country.trim(),
-      educationLevel: input.educationLevel,
-      supportingDocName: input.supportingDocName,
-      termsAcceptedAt: now,
-      status: autoApprove
-        ? 'Actif'
-        : input.paymentAmount && input.paymentAmount > 0
-          ? 'En attente de validation'
-          : 'En attente de paiement',
-      favorites: [],
-      wishlist: [],
-      createdAt: now,
-    };
-    const enrollmentId = makeId('enr');
-    const newEnrollment: Enrollment = {
-      id: enrollmentId,
-      studentId,
-      courseId: course.id,
-      chosenModality: input.chosenModality,
-      sessionId: input.sessionId,
-      status: newStudent.status,
-      accessGranted: autoApprove,
-      paymentPlan: input.paymentPlan,
-      ...snapshot,
-      totalPaid: 0,
-      discountCode: discount?.code,
-      enrolledAt: now,
-    };
+    if (!rpcRes.ok) {
+      return { ok: false, error: rpcRes.error || 'Échec de création du dossier étudiant dans Supabase.' };
+    }
 
-    const newPayment: Payment | null =
-      input.paymentMethodCode && input.paymentAmount && input.paymentAmount > 0
-        ? {
-            id: makeId('pay'),
-            reference: `CPA-PAY-${new Date().getFullYear()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
-            studentId,
-            courseId: course.id,
-            enrollmentId,
-            amount: input.paymentAmount,
-            currency: course.currency,
-            paymentMethodCode: input.paymentMethodCode,
-            transactionRef: input.transactionRef?.trim() || 'À vérifier au secrétariat',
-            paymentKind: input.paymentPlan === 'installments' ? 'deposit' : 'tuition',
-            status: 'En attente',
-            paidAt: now,
-          }
-        : null;
+    if (signUpData.session?.user) {
+      const verified = await fetchVerifiedSupabaseProfile(signUpData.session.user.id);
+      if (verified) {
+        activeUserRef.current = verified;
+        setSupabaseUser(verified);
+        setSession({ userId: verified.id, mfaVerified: false });
+      }
+    }
 
-    setDb((prev) => ({
-      ...prev,
-      users: [newUser, ...prev.users],
-      students: [newStudent, ...prev.students],
-      enrollments: [newEnrollment, ...prev.enrollments],
-      learningEntitlements: [
-        {
-          id: makeId('ent'),
-          enrollmentId,
-          studentId,
-          courseId: course.id,
-          sessionId: input.sessionId,
-          modalityCode: input.chosenModality,
-          isActive: autoApprove,
-          grantedReason: autoApprove ? 'Gratuit approuvé' : 'En attente de validation paiement',
-          grantedAt: autoApprove ? now : undefined,
-        },
-        ...prev.learningEntitlements,
-      ],
-      payments: newPayment ? [newPayment, ...prev.payments] : prev.payments,
-    }));
-    setSession({ userId, mfaVerified: false });
-    return { ok: true, studentCode };
+    await refreshAllData('student-registered');
+    return { ok: true, studentCode: rpcRes.studentCode ?? rpcRes.student_code };
   };
 
   const enrollExistingStudent: CpaContextValue['enrollExistingStudent'] = async ({
@@ -2123,84 +1805,49 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : undefined;
     const summary = computeFinancialSummary({ course, discount, paidAmount: 0 });
     const snapshot = createEnrollmentPriceSnapshot(course, summary);
+    const isFree = snapshot.totalDue <= 0;
     const enrollmentId = makeId('enr');
-    const now = new Date().toISOString();
-    const isFree = summary.netTotalDue === 0;
-
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Action bloquée hors ligne : une connexion Supabase active est requise.' };
-      }
-      const { error } = await client.from('enrollments').insert({
-        id: enrollmentId,
-        student_id: currentStudent.id,
-        course_id: courseId,
-        chosen_modality: chosenModality ?? null,
-        session_id: isUuid(sessionId) ? sessionId : null,
-        status: isFree ? 'Actif' : 'En attente de paiement',
-        access_granted: isFree,
-        payment_plan: paymentPlan,
-        total_due: snapshot.totalDue,
-        total_paid: 0,
-        discount_amount: snapshot.discountAmount,
-        scholarship_amount: snapshot.scholarshipAmount,
-        discount_code: discount?.code ?? null,
-        price_snapshot_normal: snapshot.priceSnapshotNormal ?? null,
-        price_snapshot_promo: snapshot.priceSnapshotPromo ?? null,
-        registration_fee_snapshot: snapshot.registrationFeeSnapshot ?? null,
-        currency_snapshot: snapshot.currencySnapshot ?? course.currency,
-      });
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Action bloquée hors ligne : une connexion Supabase active est requise.' };
+    }
+    const { error } = await client.from('enrollments').insert({
+      id: enrollmentId,
+      student_id: currentStudent.id,
+      course_id: courseId,
+      chosen_modality: chosenModality ?? null,
+      session_id: isUuid(sessionId) ? sessionId : null,
+      status: isFree ? 'Actif' : 'En attente de paiement',
+      access_granted: isFree,
+      payment_plan: paymentPlan,
+      total_due: snapshot.totalDue,
+      total_paid: 0,
+      discount_amount: snapshot.discountAmount,
+      scholarship_amount: snapshot.scholarshipAmount,
+      discount_code: discount?.code ?? null,
+      price_snapshot_normal: snapshot.priceSnapshotNormal ?? null,
+      price_snapshot_promo: snapshot.priceSnapshotPromo ?? null,
+      registration_fee_snapshot: snapshot.registrationFeeSnapshot ?? null,
+      currency_snapshot: snapshot.currencySnapshot ?? course.currency,
+    });
 
-      if (error) {
-        return { ok: false, error: parseSupabaseError(error).userMessage };
-      }
-
-      await client.from('notifications').insert({
-        recipient_role: 'super_admin',
-        notif_type: 'new_enrollment',
-        title: `Nouvelle demande de formation (${currentStudent.studentCode})`,
-        body: `${currentStudent.firstName} ${currentStudent.lastName} — ${course.title}`,
-        channel: 'internal',
-        is_read: false,
-      });
-
-      await refreshAllData('existing-student-enrolled');
-      return { ok: true, enrollmentId };
+    if (error) {
+      return { ok: false, error: parseSupabaseError(error).userMessage };
     }
 
-    const enrollment: Enrollment = {
-      id: enrollmentId,
-      studentId: currentStudent.id,
-      courseId,
-      chosenModality,
-      sessionId,
-      status: isFree ? 'Actif' : 'En attente de paiement',
-      accessGranted: isFree,
-      paymentPlan,
-      ...snapshot,
-      totalPaid: 0,
-      discountCode: discount?.code,
-      enrolledAt: now,
-    };
-    setDb((prev) => ({
-      ...prev,
-      enrollments: [enrollment, ...prev.enrollments],
-      learningEntitlements: [
-        {
-          id: makeId('ent'),
-          enrollmentId,
-          studentId: currentStudent.id,
-          courseId,
-          sessionId,
-          modalityCode: chosenModality,
-          isActive: isFree,
-          grantedReason: isFree ? 'Formation gratuite' : 'En attente de paiement',
-          grantedAt: isFree ? now : undefined,
-        },
-        ...prev.learningEntitlements,
-      ],
-    }));
+    await client.from('notifications').insert({
+      recipient_role: 'super_admin',
+      notif_type: 'new_enrollment',
+      title: `Nouvelle demande de formation (${currentStudent.studentCode})`,
+      body: `${currentStudent.firstName} ${currentStudent.lastName} — ${course.title}`,
+      channel: 'internal',
+      is_read: false,
+    });
+
+    await refreshAllData('existing-student-enrolled');
     return { ok: true, enrollmentId };
   };
 
@@ -2230,51 +1877,46 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Déclaration de paiement impossible hors ligne.' };
-      }
-      const { error } = await client.from('payments').insert({
-        id: payment.id,
-        reference: payment.reference,
-        student_id: payment.studentId,
-        course_id: payment.courseId,
-        enrollment_id: payment.enrollmentId,
-        amount: payment.amount,
-        currency: payment.currency,
-        payment_method_code: payment.paymentMethodCode,
-        transaction_ref: payment.transactionRef,
-        proof_url: payment.proofName ?? null,
-        payment_kind: payment.paymentKind,
-        status: 'En attente',
-        paid_at: payment.paidAt,
-      });
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Déclaration de paiement impossible hors ligne.' };
+    }
+    const { error } = await client.from('payments').insert({
+      id: payment.id,
+      reference: payment.reference,
+      student_id: payment.studentId,
+      course_id: payment.courseId,
+      enrollment_id: payment.enrollmentId,
+      amount: payment.amount,
+      currency: payment.currency,
+      payment_method_code: payment.paymentMethodCode,
+      transaction_ref: payment.transactionRef,
+      proof_url: payment.proofName ?? null,
+      payment_kind: payment.paymentKind,
+      status: 'En attente',
+      paid_at: payment.paidAt,
+    });
 
-      if (error) {
-        return { ok: false, error: parseSupabaseError(error).userMessage };
-      }
-
-      await client.from('notifications').insert({
-        recipient_role: 'super_admin',
-        notif_type: 'payment_received',
-        title: `Paiement déclaré (${payment.reference})`,
-        body: `${input.amount} ${course.currency} via ${input.paymentMethodCode} — En attente de validation`,
-        channel: 'internal',
-        is_read: false,
-      });
-
-      await recordAuditRemote(client, 'PAYMENT_SUBMITTED', 'payments', payment.id, {
-        amount: input.amount,
-        method: input.paymentMethodCode,
-      });
-      await refreshAllData('payment-submitted');
-      return { ok: true, payment };
+    if (error) {
+      return { ok: false, error: parseSupabaseError(error).userMessage };
     }
 
-    setDb((prev) => ({
-      ...prev,
-      payments: [payment, ...prev.payments],
-    }));
+    await client.from('notifications').insert({
+      recipient_role: 'super_admin',
+      notif_type: 'payment_received',
+      title: `Paiement déclaré (${payment.reference})`,
+      body: `${input.amount} ${course.currency} via ${input.paymentMethodCode} — En attente de validation`,
+      channel: 'internal',
+      is_read: false,
+    });
+
+    await recordAuditRemote(client, 'PAYMENT_SUBMITTED', 'payments', payment.id, {
+      amount: input.amount,
+      method: input.paymentMethodCode,
+    });
+    await refreshAllData('payment-submitted');
     return { ok: true, payment };
   };
 
@@ -2286,24 +1928,15 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : [...currentStudent.favorites, courseId];
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action impossible hors ligne.' };
-      const { error } = await client
-        .from('students')
-        .update({ favorites: nextFavorites })
-        .eq('id', currentStudent.id);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      setSupabaseStudent((prev) => (prev ? { ...prev, favorites: nextFavorites } : prev));
-      await refreshAllData('favorite-toggled');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      students: prev.students.map((s) =>
-        s.id === currentStudent.id ? { ...s, favorites: nextFavorites } : s
-      ),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action impossible hors ligne.' };
+    const { error } = await client
+      .from('students')
+      .update({ favorites: nextFavorites })
+      .eq('id', currentStudent.id);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    setSupabaseStudent((prev) => (prev ? { ...prev, favorites: nextFavorites } : prev));
+    await refreshAllData('favorite-toggled');
     return { ok: true };
   };
 
@@ -2315,24 +1948,15 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       : [...currentStudent.wishlist, courseId];
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action impossible hors ligne.' };
-      const { error } = await client
-        .from('students')
-        .update({ wishlist: nextWishlist })
-        .eq('id', currentStudent.id);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      setSupabaseStudent((prev) => (prev ? { ...prev, wishlist: nextWishlist } : prev));
-      await refreshAllData('wishlist-toggled');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      students: prev.students.map((s) =>
-        s.id === currentStudent.id ? { ...s, wishlist: nextWishlist } : s
-      ),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action impossible hors ligne.' };
+    const { error } = await client
+      .from('students')
+      .update({ wishlist: nextWishlist })
+      .eq('id', currentStudent.id);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    setSupabaseStudent((prev) => (prev ? { ...prev, wishlist: nextWishlist } : prev));
+    await refreshAllData('wishlist-toggled');
     return { ok: true };
   };
 
@@ -2343,62 +1967,41 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Modification du profil impossible hors ligne.' };
-      const profileUpdate = {
-        first_name: updates.firstName ?? currentStudent.firstName,
-        last_name: updates.lastName ?? currentStudent.lastName,
-        phone: updates.phone ?? currentStudent.phone,
-        address: updates.address ?? currentStudent.address,
-        city: updates.city ?? currentStudent.city,
-        country: updates.country ?? currentStudent.country,
-      };
-      const [pRes, sRes] = await Promise.all([
-        client.from('profiles').update(profileUpdate).eq('id', currentUser.id),
-        client.from('students').update(profileUpdate).eq('id', currentStudent.id),
-      ]);
-      if (pRes.error) return { ok: false, error: parseSupabaseError(pRes.error).userMessage };
-      if (sRes.error) return { ok: false, error: parseSupabaseError(sRes.error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Modification du profil impossible hors ligne.' };
+    const profileUpdate = {
+      first_name: updates.firstName ?? currentStudent.firstName,
+      last_name: updates.lastName ?? currentStudent.lastName,
+      phone: updates.phone ?? currentStudent.phone,
+      address: updates.address ?? currentStudent.address,
+      city: updates.city ?? currentStudent.city,
+      country: updates.country ?? currentStudent.country,
+    };
+    const [pRes, sRes] = await Promise.all([
+      client.from('profiles').update(profileUpdate).eq('id', currentUser.id),
+      client.from('students').update(profileUpdate).eq('id', currentStudent.id),
+    ]);
+    if (pRes.error) return { ok: false, error: parseSupabaseError(pRes.error).userMessage };
+    if (sRes.error) return { ok: false, error: parseSupabaseError(sRes.error).userMessage };
 
-      if (updates.newPassword) {
-        const { error: passErr } = await client.auth.updateUser({ password: updates.newPassword });
-        if (passErr) return { ok: false, error: parseSupabaseError(passErr).userMessage };
-      }
-
-      const verified = await fetchVerifiedSupabaseProfile(currentUser.id);
-      if (verified) setSupabaseUser(verified);
-      await refreshAllData('profile-updated');
-      return { ok: true };
+    if (updates.newPassword) {
+      const { error: passErr } = await client.auth.updateUser({ password: updates.newPassword });
+      if (passErr) return { ok: false, error: parseSupabaseError(passErr).userMessage };
     }
 
-    const nextHash = updates.newPassword
-      ? await hashPasswordSecure(updates.newPassword)
-      : currentUser.passwordHash;
-    setDb((prev) => ({
-      ...prev,
-      users: prev.users.map((u) =>
-        u.id === currentUser.id ? { ...u, ...updates, passwordHash: nextHash } : u
-      ),
-      students: prev.students.map((s) =>
-        s.id === currentStudent.id ? { ...s, ...updates } : s
-      ),
-    }));
+    const verified = await fetchVerifiedSupabaseProfile(currentUser.id);
+    if (verified) setSupabaseUser(verified);
+    await refreshAllData('profile-updated');
     return { ok: true };
   };
 
   const markNotificationRead: CpaContextValue['markNotificationRead'] = async (notifId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action impossible hors ligne.' };
-      const { error } = await client.from('notifications').update({ is_read: true }).eq('id', notifId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('notification-read');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) => (n.id === notifId ? { ...n, isRead: true } : n)),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action impossible hors ligne.' };
+    const { error } = await client.from('notifications').update({ is_read: true }).eq('id', notifId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('notification-read');
     return { ok: true };
   };
 
@@ -2466,8 +2069,36 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      applyLocalState();
+      enqueueProgressMutation({
+        clientMutationId: makeId('off'),
+        actionType: 'lesson_progress_toggle',
+        studentId: currentStudent.id,
+        courseId,
+        lessonId,
+        completed,
+        clientUpdatedAt: now,
+      });
+      return { ok: true, queuedOffline: true };
+    }
+
+    const { error } = await client.from('lesson_progress').upsert(
+      {
+        student_id: currentStudent.id,
+        lesson_id: lessonId,
+        course_id: courseId,
+        is_completed: completed,
+        time_spent_minutes: lesson?.durationMinutes ?? 15,
+        completed_at: completed ? now : null,
+        updated_at: now,
+      },
+      { onConflict: 'student_id,lesson_id' }
+    );
+    if (error) {
+      const parsed = parseSupabaseError(error);
+      if (parsed.code === 'NETWORK') {
         applyLocalState();
         enqueueProgressMutation({
           clientMutationId: makeId('off'),
@@ -2480,41 +2111,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         return { ok: true, queuedOffline: true };
       }
-
-      const { error } = await client.from('lesson_progress').upsert(
-        {
-          student_id: currentStudent.id,
-          lesson_id: lessonId,
-          course_id: courseId,
-          is_completed: completed,
-          time_spent_minutes: lesson?.durationMinutes ?? 15,
-          completed_at: completed ? now : null,
-          updated_at: now,
-        },
-        { onConflict: 'student_id,lesson_id' }
-      );
-      if (error) {
-        const parsed = parseSupabaseError(error);
-        if (parsed.code === 'NETWORK') {
-          applyLocalState();
-          enqueueProgressMutation({
-            clientMutationId: makeId('off'),
-            actionType: 'lesson_progress_toggle',
-            studentId: currentStudent.id,
-            courseId,
-            lessonId,
-            completed,
-            clientUpdatedAt: now,
-          });
-          return { ok: true, queuedOffline: true };
-        }
-        return { ok: false, error: parsed.userMessage };
-      }
-      await refreshAllData('lesson-progress-updated');
-      return { ok: true };
+      return { ok: false, error: parsed.userMessage };
     }
-
-    applyLocalState();
+    await refreshAllData('lesson-progress-updated');
     return { ok: true };
   };
 
@@ -2525,6 +2124,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     durationSeconds
   ) => {
     if (!currentStudent) return { ok: false, error: 'Compte étudiant requis.' };
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+
     const lesson = db.lessons.find((l) => l.id === lessonId);
     const { watchPercent, meetsCompletionThreshold } = evaluateVideoWatchProgress({
       watchedSeconds,
@@ -2581,24 +2183,24 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
 
-    const client = getSupabaseClient();
-    if (client && isBrowserOnline()) {
-      const { error } = await client.from('lesson_progress').upsert(
-        {
-          student_id: currentStudent.id,
-          lesson_id: lessonId,
-          course_id: courseId,
-          last_position_seconds: Math.max(0, Math.round(watchedSeconds)),
-          watch_percent: Math.max(prevRecord?.watchPercent ?? 0, watchPercent),
-          video_duration_seconds: Math.max(0, Math.round(durationSeconds)),
-          is_completed: finalCompleted,
-          completed_at: finalCompleted ? (prevRecord?.completedAt || now) : null,
-          updated_at: now,
-        },
-        { onConflict: 'student_id,lesson_id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!isBrowserOnline()) {
+      return { ok: true, queuedOffline: true };
     }
+    const { error } = await client.from('lesson_progress').upsert(
+      {
+        student_id: currentStudent.id,
+        lesson_id: lessonId,
+        course_id: courseId,
+        last_position_seconds: Math.max(0, Math.round(watchedSeconds)),
+        watch_percent: Math.max(prevRecord?.watchPercent ?? 0, watchPercent),
+        video_duration_seconds: Math.max(0, Math.round(durationSeconds)),
+        is_completed: finalCompleted,
+        completed_at: finalCompleted ? (prevRecord?.completedAt || now) : null,
+        updated_at: now,
+      },
+      { onConflict: 'student_id,lesson_id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
     return { ok: true };
   };
 
@@ -2640,8 +2242,34 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      applyLocalNotes();
+      enqueueProgressMutation({
+        clientMutationId: makeId('off'),
+        actionType: 'lesson_notes_update',
+        studentId: currentStudent.id,
+        courseId,
+        lessonId,
+        notes,
+        clientUpdatedAt: now,
+      });
+      return { ok: true, queuedOffline: true };
+    }
+
+    const { error } = await client.from('lesson_progress').upsert(
+      {
+        student_id: currentStudent.id,
+        lesson_id: lessonId,
+        course_id: courseId,
+        personal_notes: notes,
+        updated_at: now,
+      },
+      { onConflict: 'student_id,lesson_id' }
+    );
+    if (error) {
+      const parsed = parseSupabaseError(error);
+      if (parsed.code === 'NETWORK') {
         applyLocalNotes();
         enqueueProgressMutation({
           clientMutationId: makeId('off'),
@@ -2654,39 +2282,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         return { ok: true, queuedOffline: true };
       }
-
-      const { error } = await client.from('lesson_progress').upsert(
-        {
-          student_id: currentStudent.id,
-          lesson_id: lessonId,
-          course_id: courseId,
-          personal_notes: notes,
-          updated_at: now,
-        },
-        { onConflict: 'student_id,lesson_id' }
-      );
-      if (error) {
-        const parsed = parseSupabaseError(error);
-        if (parsed.code === 'NETWORK') {
-          applyLocalNotes();
-          enqueueProgressMutation({
-            clientMutationId: makeId('off'),
-            actionType: 'lesson_notes_update',
-            studentId: currentStudent.id,
-            courseId,
-            lessonId,
-            notes,
-            clientUpdatedAt: now,
-          });
-          return { ok: true, queuedOffline: true };
-        }
-        return { ok: false, error: parsed.userMessage };
-      }
-      await refreshAllData('lesson-notes-saved');
-      return { ok: true };
+      return { ok: false, error: parsed.userMessage };
     }
-
-    applyLocalNotes();
+    await refreshAllData('lesson-notes-saved');
     return { ok: true };
   };
 
@@ -2711,91 +2309,66 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const attemptId = makeId('att');
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'La soumission d’examen nécessite une connexion Supabase active.' };
-      }
-      const { error: attErr } = await client.from('exam_attempts').insert({
-        id: attemptId,
-        exam_id: examId,
-        student_id: currentStudent.id,
-        course_id: courseId,
-        attempt_number: priorCount + 1,
-        started_at: now,
-        submitted_at: now,
-        status: graded.requiresManualReview ? 'pending_review' : 'graded',
-      });
-      if (attErr) return { ok: false, error: parseSupabaseError(attErr).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'La soumission d’examen nécessite une connexion Supabase active.' };
+    }
+    const { error: attErr } = await client.from('exam_attempts').insert({
+      id: attemptId,
+      exam_id: examId,
+      student_id: currentStudent.id,
+      course_id: courseId,
+      attempt_number: priorCount + 1,
+      started_at: now,
+      submitted_at: now,
+      status: graded.requiresManualReview ? 'pending_review' : 'graded',
+    });
+    if (attErr) return { ok: false, error: parseSupabaseError(attErr).userMessage };
 
-      if (graded.answers.length > 0) {
-        const { error: ansErr } = await client.from('answers').insert(
-          graded.answers.map((ans) => ({
-            attempt_id: attemptId,
-            question_id: ans.questionId,
-            response: ans.response,
-            points_awarded: ans.pointsAwarded,
-            instructor_comment: ans.instructorComment ?? null,
-            is_auto_graded: ans.isAutoGraded,
-          }))
-        );
-        if (ansErr) return { ok: false, error: parseSupabaseError(ansErr).userMessage };
-      }
-
-      const { error: resErr } = await client.from('exam_results').insert({
-        attempt_id: attemptId,
-        exam_id: examId,
-        student_id: currentStudent.id,
-        course_id: courseId,
-        score_obtained: graded.scoreObtained,
-        score_max: graded.scoreMax,
-        percentage: graded.percentage,
-        passed: graded.passed,
-        graded_at: graded.requiresManualReview ? null : now,
-      });
-      if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
-
-      await client.from('notifications').insert({
-        recipient_profile_id: currentUser?.id ?? null,
-        recipient_role: 'student',
-        notif_type: 'result_published',
-        title: graded.requiresManualReview
-          ? `Examen soumis : ${exam.title}`
-          : `Résultat publié : ${exam.title} (${graded.percentage}%)`,
-        body: graded.requiresManualReview
-          ? 'Votre copie comporte des questions ouvertes en attente de correction par le formateur.'
-          : graded.passed
-            ? 'Félicitations, examen validé.'
-            : 'Score insuffisant pour valider cet examen.',
-        channel: 'internal',
-        is_read: false,
-      });
-
-      await refreshAllData('exam-submitted');
-      return { ok: true };
+    if (graded.answers.length > 0) {
+      const { error: ansErr } = await client.from('answers').insert(
+        graded.answers.map((ans) => ({
+          attempt_id: attemptId,
+          question_id: ans.questionId,
+          response: ans.response,
+          points_awarded: ans.pointsAwarded,
+          instructor_comment: ans.instructorComment ?? null,
+          is_auto_graded: ans.isAutoGraded,
+        }))
+      );
+      if (ansErr) return { ok: false, error: parseSupabaseError(ansErr).userMessage };
     }
 
-    setDb((prev) => ({
-      ...prev,
-      examAttempts: [
-        {
-          id: attemptId,
-          examId,
-          studentId: currentStudent.id,
-          courseId,
-          attemptNumber: priorCount + 1,
-          startedAt: now,
-          submittedAt: now,
-          status: graded.requiresManualReview ? 'pending_review' : 'graded',
-          answers: graded.answers,
-          scoreObtained: graded.scoreObtained,
-          scoreMax: graded.scoreMax,
-          percentage: graded.percentage,
-          passed: graded.passed,
-          gradedAt: graded.requiresManualReview ? undefined : now,
-        },
-        ...prev.examAttempts,
-      ],
-    }));
+    const { error: resErr } = await client.from('exam_results').insert({
+      attempt_id: attemptId,
+      exam_id: examId,
+      student_id: currentStudent.id,
+      course_id: courseId,
+      score_obtained: graded.scoreObtained,
+      score_max: graded.scoreMax,
+      percentage: graded.percentage,
+      passed: graded.passed,
+      graded_at: graded.requiresManualReview ? null : now,
+    });
+    if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
+
+    await client.from('notifications').insert({
+      recipient_profile_id: currentUser?.id ?? null,
+      recipient_role: 'student',
+      notif_type: 'result_published',
+      title: graded.requiresManualReview
+        ? `Examen soumis : ${exam.title}`
+        : `Résultat publié : ${exam.title} (${graded.percentage}%)`,
+      body: graded.requiresManualReview
+        ? 'Votre copie comporte des questions ouvertes en attente de correction par le formateur.'
+        : graded.passed
+          ? 'Félicitations, examen validé.'
+          : 'Score insuffisant pour valider cet examen.',
+      channel: 'internal',
+      is_read: false,
+    });
+
+    await refreshAllData('exam-submitted');
     return { ok: true };
   };
 
@@ -2823,69 +2396,48 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const passed = percentage >= exam.passingScore;
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Correction impossible hors ligne.' };
-      for (const ans of updatedAnswers) {
-        await client
-          .from('answers')
-          .update({
-            points_awarded: ans.pointsAwarded,
-            instructor_comment: ans.instructorComment ?? null,
-          })
-          .eq('attempt_id', attemptId)
-          .eq('question_id', ans.questionId);
-      }
-      const { error: attErr } = await client
-        .from('exam_attempts')
-        .update({ status: 'graded' })
-        .eq('id', attemptId);
-      if (attErr) return { ok: false, error: parseSupabaseError(attErr).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Correction impossible hors ligne.' };
+    for (const ans of updatedAnswers) {
+      await client
+        .from('answers')
+        .update({
+          points_awarded: ans.pointsAwarded,
+          instructor_comment: ans.instructorComment ?? null,
+        })
+        .eq('attempt_id', attemptId)
+        .eq('question_id', ans.questionId);
+    }
+    const { error: attErr } = await client
+      .from('exam_attempts')
+      .update({ status: 'graded' })
+      .eq('id', attemptId);
+    if (attErr) return { ok: false, error: parseSupabaseError(attErr).userMessage };
 
-      const { error: resErr } = await client.from('exam_results').upsert(
-        {
-          attempt_id: attemptId,
-          exam_id: attempt.examId,
-          student_id: attempt.studentId,
-          course_id: attempt.courseId,
-          score_obtained: scoreObtained,
-          score_max: attempt.scoreMax,
-          percentage,
-          passed,
-          instructor_feedback: feedback,
-          graded_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-          graded_at: now,
-        },
-        { onConflict: 'attempt_id' }
-      );
-      if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
-
-      await recordAuditRemote(client, 'EXAM_GRADED', 'exam_attempts', attemptId, {
-        scoreObtained,
+    const { error: resErr } = await client.from('exam_results').upsert(
+      {
+        attempt_id: attemptId,
+        exam_id: attempt.examId,
+        student_id: attempt.studentId,
+        course_id: attempt.courseId,
+        score_obtained: scoreObtained,
+        score_max: attempt.scoreMax,
         percentage,
         passed,
-      });
-      await refreshAllData('exam-graded');
-      return { ok: true };
-    }
+        instructor_feedback: feedback,
+        graded_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        graded_at: now,
+      },
+      { onConflict: 'attempt_id' }
+    );
+    if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
 
-    setDb((prev) => ({
-      ...prev,
-      examAttempts: prev.examAttempts.map((a) =>
-        a.id === attemptId
-          ? {
-              ...a,
-              answers: updatedAnswers,
-              scoreObtained,
-              percentage,
-              passed,
-              status: 'graded',
-              instructorFeedback: feedback,
-              gradedBy: currentUser?.email,
-              gradedAt: now,
-            }
-          : a
-      ),
-    }));
+    await recordAuditRemote(client, 'EXAM_GRADED', 'exam_attempts', attemptId, {
+      scoreObtained,
+      percentage,
+      passed,
+    });
+    await refreshAllData('exam-graded');
     return { ok: true };
   };
 
@@ -2894,39 +2446,19 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // ============================================================================
 
   const submitContactMessage: CpaContextValue['submitContactMessage'] = async (input) => {
-    const now = new Date().toISOString();
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Envoi impossible hors ligne.' };
-      const { error } = await client.from('support_messages').insert({
-        sender_profile_id: isUuid(currentUser?.id) ? currentUser?.id : null,
-        sender_name: input.senderName.trim(),
-        sender_email: input.senderEmail.trim(),
-        subject: input.subject.trim(),
-        message: input.message.trim(),
-        status: 'open',
-      });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('support-message-sent');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      supportMessages: [
-        {
-          id: makeId('msg'),
-          senderUserId: currentUser?.id,
-          senderName: input.senderName.trim(),
-          senderEmail: input.senderEmail.trim(),
-          subject: input.subject.trim(),
-          message: input.message.trim(),
-          status: 'open',
-          createdAt: now,
-        },
-        ...prev.supportMessages,
-      ],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Envoi impossible hors ligne.' };
+    const { error } = await client.from('support_messages').insert({
+      sender_profile_id: isUuid(currentUser?.id) ? currentUser?.id : null,
+      sender_name: input.senderName.trim(),
+      sender_email: input.senderEmail.trim(),
+      subject: input.subject.trim(),
+      message: input.message.trim(),
+      status: 'open',
+    });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('support-message-sent');
     return { ok: true };
   };
 
@@ -2936,31 +2468,18 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, message: 'Veuillez saisir une adresse e-mail valide.' };
     }
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, message: 'Inscription impossible hors ligne.' };
-      const { error } = await client.from('newsletter_subscribers').insert({ email: norm });
-      if (error) {
-        const parsed = parseSupabaseError(error);
-        if (parsed.code === '23505') {
-          return { ok: true, message: 'Vous êtes déjà inscrit(e) à la lettre d’information du CPA.' };
-        }
-        return { ok: false, message: parsed.userMessage };
+    if (!client) return { ok: false, message: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, message: 'Inscription impossible hors ligne.' };
+    const { error } = await client.from('newsletter_subscribers').insert({ email: norm });
+    if (error) {
+      const parsed = parseSupabaseError(error);
+      if (parsed.code === '23505') {
+        return { ok: true, message: 'Vous êtes déjà inscrit(e) à la lettre d’information du CPA.' };
       }
-      await refreshAllData('newsletter-subscribed');
-      return { ok: true, message: 'Inscription à la newsletter enregistrée dans Supabase.' };
+      return { ok: false, message: parsed.userMessage };
     }
-
-    if (db.newsletterSubscribers.some((n) => n.email === norm)) {
-      return { ok: true, message: 'Vous êtes déjà inscrit(e) à la lettre d’information du CPA.' };
-    }
-    setDb((prev) => ({
-      ...prev,
-      newsletterSubscribers: [
-        { id: makeId('news-sub'), email: norm, subscribedAt: new Date().toISOString() },
-        ...prev.newsletterSubscribers,
-      ],
-    }));
-    return { ok: true, message: 'Inscription à la newsletter confirmée.' };
+    await refreshAllData('newsletter-subscribed');
+    return { ok: true, message: 'Inscription à la newsletter enregistrée dans Supabase.' };
   };
 
   // ============================================================================
@@ -3044,82 +2563,56 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         existing.currency !== candidate.currency);
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Action bloquée hors ligne : enregistrement de formation impossible sans Supabase.' };
-      }
-
-      const payload = mapCourseToRow(candidate);
-      const { data: savedRow, error } = await client
-        .from('courses')
-        .upsert(payload, { onConflict: 'id' })
-        .select('*')
-        .single();
-
-      if (error || !savedRow) {
-        return { ok: false, error: parseSupabaseError(error).userMessage };
-      }
-
-      const savedCourse = mapCourseRow(savedRow as Record<string, unknown>);
-
-      if (priceChanged && existing) {
-        await client.from('course_price_history').insert({
-          course_id: savedCourse.id,
-          previous_price_normal: existing.priceNormal,
-          new_price_normal: savedCourse.priceNormal,
-          previous_price_promo: existing.pricePromo ?? null,
-          new_price_promo: savedCourse.pricePromo ?? null,
-          previous_registration_fee: existing.registrationFee,
-          new_registration_fee: savedCourse.registrationFee,
-          currency: savedCourse.currency,
-          changed_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-          changed_by_email: currentUser?.email ?? null,
-        });
-      }
-
-      await recordAuditRemote(
-        client,
-        existing ? (priceChanged ? 'COURSE_PRICE_UPDATED' : 'COURSE_UPDATED') : 'COURSE_CREATED',
-        'courses',
-        savedCourse.id,
-        {
-          title: savedCourse.title,
-          priceNormal: savedCourse.priceNormal,
-          pricePromo: savedCourse.pricePromo,
-          status: savedCourse.status,
-        }
-      );
-
-      await refreshAllData('course-saved');
-      return { ok: true, data: savedCourse };
+    if (!client) {
+      return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    }
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Action bloquée hors ligne : enregistrement de formation impossible sans Supabase.' };
     }
 
-    setDb((prev) => ({
-      ...prev,
-      courses: existing
-        ? prev.courses.map((c) => (c.id === existing.id ? candidate : c))
-        : [candidate, ...prev.courses],
-      priceHistory:
-        priceChanged && existing
-          ? [
-              {
-                id: makeId('ph'),
-                courseId: candidate.id,
-                previousPriceNormal: existing.priceNormal,
-                newPriceNormal: candidate.priceNormal,
-                previousPricePromo: existing.pricePromo,
-                newPricePromo: candidate.pricePromo,
-                previousRegistrationFee: existing.registrationFee,
-                newRegistrationFee: candidate.registrationFee,
-                currency: candidate.currency,
-                changedByEmail: currentUser?.email,
-                changedAt: now,
-              },
-              ...prev.priceHistory,
-            ]
-          : prev.priceHistory,
-    }));
-    return { ok: true, data: candidate };
+    const payload = mapCourseToRow(candidate);
+    const { data: savedRow, error } = await client
+      .from('courses')
+      .upsert(payload, { onConflict: 'id' })
+      .select('*')
+      .single();
+
+    if (error || !savedRow) {
+      return { ok: false, error: parseSupabaseError(error).userMessage };
+    }
+
+    const savedCourse = mapCourseRow(savedRow as Record<string, unknown>);
+
+    if (priceChanged && existing) {
+      await client.from('course_price_history').insert({
+        course_id: savedCourse.id,
+        previous_price_normal: existing.priceNormal,
+        new_price_normal: savedCourse.priceNormal,
+        previous_price_promo: existing.pricePromo ?? null,
+        new_price_promo: savedCourse.pricePromo ?? null,
+        previous_registration_fee: existing.registrationFee,
+        new_registration_fee: savedCourse.registrationFee,
+        currency: savedCourse.currency,
+        changed_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        changed_by_email: currentUser?.email ?? null,
+      });
+    }
+
+    await recordAuditRemote(
+      client,
+      existing ? (priceChanged ? 'COURSE_PRICE_UPDATED' : 'COURSE_UPDATED') : 'COURSE_CREATED',
+      'courses',
+      savedCourse.id,
+      {
+        title: savedCourse.title,
+        priceNormal: savedCourse.priceNormal,
+        pricePromo: savedCourse.pricePromo,
+        status: savedCourse.status,
+      }
+    );
+
+    await refreshAllData('course-saved');
+    return { ok: true, data: savedCourse };
   };
 
   const updateCourseStatus: CpaContextValue['updateCourseStatus'] = async (courseId, status) => {
@@ -3141,19 +2634,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('courses').update({ status }).eq('id', courseId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'COURSE_STATUS_UPDATED', 'courses', courseId, { status });
-      await refreshAllData('course-status-updated');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) => (c.id === courseId ? { ...c, status } : c)),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('courses').update({ status }).eq('id', courseId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'COURSE_STATUS_UPDATED', 'courses', courseId, { status });
+    await refreshAllData('course-status-updated');
     return { ok: true };
   };
 
@@ -3163,58 +2649,34 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: rpcRes, error: rpcErr } = await client.rpc('submit_course_for_review', {
-        p_course_id: courseId,
-        p_notes: notes?.trim() || null,
-      });
-      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
-        await refreshAllData('course-submitted-for-review');
-        return { ok: true };
-      }
-      const { error } = await client
-        .from('courses')
-        .update({
-          status: 'in_review',
-          submitted_for_review_at: now,
-          review_feedback: notes?.trim() || course.reviewFeedback || null,
-        })
-        .eq('id', courseId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await client.from('notifications').insert({
-        recipient_role: 'super_admin',
-        notif_type: 'new_course',
-        title: `Formation soumise pour révision : ${course.title}`,
-        body: notes?.trim() || 'Le formateur demande la révision et mise en ligne de ce cours.',
-        channel: 'internal',
-        is_read: false,
-      });
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: rpcRes, error: rpcErr } = await client.rpc('submit_course_for_review', {
+      p_course_id: courseId,
+      p_notes: notes?.trim() || null,
+    });
+    if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
       await refreshAllData('course-submitted-for-review');
       return { ok: true };
     }
-
-    setDb((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) =>
-        c.id === courseId
-          ? { ...c, status: 'in_review', submittedForReviewAt: now, reviewFeedback: notes?.trim() || c.reviewFeedback }
-          : c
-      ),
-      notifications: [
-        {
-          id: makeId('notif'),
-          recipientRole: 'super_admin',
-          notifType: 'new_course',
-          title: `Formation soumise pour révision : ${course.title}`,
-          body: notes?.trim() || 'Soumission pour révision académique.',
-          channel: 'internal',
-          isRead: false,
-          createdAt: now,
-        },
-        ...prev.notifications,
-      ],
-    }));
+    const { error } = await client
+      .from('courses')
+      .update({
+        status: 'in_review',
+        submitted_for_review_at: now,
+        review_feedback: notes?.trim() || course.reviewFeedback || null,
+      })
+      .eq('id', courseId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await client.from('notifications').insert({
+      recipient_role: 'super_admin',
+      notif_type: 'new_course',
+      title: `Formation soumise pour révision : ${course.title}`,
+      body: notes?.trim() || 'Le formateur demande la révision et mise en ligne de ce cours.',
+      channel: 'internal',
+      is_read: false,
+    });
+    await refreshAllData('course-submitted-for-review');
     return { ok: true };
   };
 
@@ -3232,82 +2694,53 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: rpcRes, error: rpcErr } = await client.rpc('admin_review_course', {
-        p_course_id: courseId,
-        p_decision: decision,
-        p_feedback: feedback?.trim() || null,
-      });
-      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
-        await refreshAllData('course-reviewed');
-        return { ok: true };
-      }
-      const { error } = await client
-        .from('courses')
-        .update({
-          status: decision,
-          review_feedback: feedback?.trim() || null,
-          reviewed_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-          reviewed_at: now,
-        })
-        .eq('id', courseId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: rpcRes, error: rpcErr } = await client.rpc('admin_review_course', {
+      p_course_id: courseId,
+      p_decision: decision,
+      p_feedback: feedback?.trim() || null,
+    });
+    if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
       await refreshAllData('course-reviewed');
       return { ok: true };
     }
-
-    setDb((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) =>
-        c.id === courseId
-          ? {
-              ...c,
-              status: decision,
-              reviewFeedback: feedback?.trim() || undefined,
-              reviewedBy: currentUser?.email,
-              reviewedAt: now,
-            }
-          : c
-      ),
-    }));
+    const { error } = await client
+      .from('courses')
+      .update({
+        status: decision,
+        review_feedback: feedback?.trim() || null,
+        reviewed_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        reviewed_at: now,
+      })
+      .eq('id', courseId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('course-reviewed');
     return { ok: true };
   };
 
   const saveCourseModalities: CpaContextValue['saveCourseModalities'] = async (courseId, items) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const rows = items.map((item) => ({
-        course_id: courseId,
-        modality_code: item.modalityCode,
-        is_enabled: item.isEnabled,
-        custom_price: item.customPrice ?? null,
-        max_seats: item.maxSeats ?? null,
-        schedule_summary: item.scheduleSummary ?? null,
-        venue_details: item.venueDetails ?? null,
-        notes: item.notes ?? null,
-      }));
-      const { error } = await client
-        .from('course_modalities')
-        .upsert(rows, { onConflict: 'course_id,modality_code' });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'COURSE_MODALITIES_UPDATED', 'course_modalities', courseId, {
-        enabled: items.filter((i) => i.isEnabled).map((i) => i.modalityCode),
-      });
-      await refreshAllData('course-modalities-saved');
-      return { ok: true };
-    }
-
-    setDb((prev) => {
-      const others = prev.courseModalities.filter((m) => m.courseId !== courseId);
-      const next = items.map((item) => ({
-        id: makeId('modcfg'),
-        courseId,
-        ...item,
-      }));
-      return { ...prev, courseModalities: [...others, ...next] };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const rows = items.map((item) => ({
+      course_id: courseId,
+      modality_code: item.modalityCode,
+      is_enabled: item.isEnabled,
+      custom_price: item.customPrice ?? null,
+      max_seats: item.maxSeats ?? null,
+      schedule_summary: item.scheduleSummary ?? null,
+      venue_details: item.venueDetails ?? null,
+      notes: item.notes ?? null,
+    }));
+    const { error } = await client
+      .from('course_modalities')
+      .upsert(rows, { onConflict: 'course_id,modality_code' });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'COURSE_MODALITIES_UPDATED', 'course_modalities', courseId, {
+      enabled: items.filter((i) => i.isEnabled).map((i) => i.modalityCode),
     });
+    await refreshAllData('course-modalities-saved');
     return { ok: true };
   };
 
@@ -3333,58 +2766,43 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: row, error } = await client
-        .from('course_sessions')
-        .upsert(
-          {
-            id: session.id,
-            course_id: session.courseId,
-            title: session.title,
-            code: session.code,
-            modality_code: session.modalityCode,
-            start_date: session.startDate,
-            end_date: session.endDate || null,
-            schedule_text: session.scheduleText,
-            campus_location: session.campusLocation,
-            room_name: session.roomName || null,
-            max_seats: session.maxSeats,
-            instructor_id: isUuid(session.instructorId) ? session.instructorId : null,
-            status: session.status,
-            notes: session.notes || null,
-          },
-          { onConflict: 'id' }
-        )
-        .select('*')
-        .single();
-      if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('course-session-saved');
-      return { ok: true, data: mapCourseSessionRow(row as Record<string, unknown>) };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      courseSessions: existing
-        ? prev.courseSessions.map((s) => (s.id === existing.id ? session : s))
-        : [...prev.courseSessions, session],
-    }));
-    return { ok: true, data: session };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: row, error } = await client
+      .from('course_sessions')
+      .upsert(
+        {
+          id: session.id,
+          course_id: session.courseId,
+          title: session.title,
+          code: session.code,
+          modality_code: session.modalityCode,
+          start_date: session.startDate,
+          end_date: session.endDate || null,
+          schedule_text: session.scheduleText,
+          campus_location: session.campusLocation,
+          room_name: session.roomName || null,
+          max_seats: session.maxSeats,
+          instructor_id: isUuid(session.instructorId) ? session.instructorId : null,
+          status: session.status,
+          notes: session.notes || null,
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+    if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('course-session-saved');
+    return { ok: true, data: mapCourseSessionRow(row as Record<string, unknown>) };
   };
 
   const deleteCourseSession: CpaContextValue['deleteCourseSession'] = async (sessionId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('course_sessions').delete().eq('id', sessionId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('course-session-deleted');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      courseSessions: prev.courseSessions.filter((s) => s.id !== sessionId),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('course_sessions').delete().eq('id', sessionId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('course-session-deleted');
     return { ok: true };
   };
 
@@ -3394,59 +2812,30 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     roleLabel = 'Formateur principal'
   ) => {
     const session = db.courseSessions.find((s) => s.id === sessionId);
-    const now = new Date().toISOString();
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('instructor_sessions').upsert(
-        {
-          instructor_id: instructorId,
-          session_id: sessionId,
-          role_label: roleLabel,
-          assigned_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        },
-        { onConflict: 'instructor_id,session_id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await client.from('course_sessions').update({ instructor_id: instructorId }).eq('id', sessionId);
-      await client.from('instructor_assignment_logs').insert({
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('instructor_sessions').upsert(
+      {
         instructor_id: instructorId,
-        course_id: session?.courseId ?? null,
         session_id: sessionId,
-        action: 'assigned',
-        acted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        acted_by_email: currentUser?.email ?? null,
-        notes: roleLabel,
-      });
-      await refreshAllData('instructor-session-assigned');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      courseSessions: prev.courseSessions.map((s) =>
-        s.id === sessionId ? { ...s, instructorId } : s
-      ),
-      instructorSessions: [
-        ...prev.instructorSessions.filter(
-          (a) => !(a.instructorId === instructorId && a.sessionId === sessionId)
-        ),
-        { id: makeId('isess'), instructorId, sessionId, roleLabel, assignedAt: now },
-      ],
-      instructorAssignmentLogs: [
-        {
-          id: makeId('ialog'),
-          instructorId,
-          courseId: session?.courseId,
-          sessionId,
-          action: 'assigned',
-          actedByEmail: currentUser?.email,
-          notes: roleLabel,
-          createdAt: now,
-        },
-        ...prev.instructorAssignmentLogs,
-      ],
-    }));
+        role_label: roleLabel,
+        assigned_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      },
+      { onConflict: 'instructor_id,session_id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await client.from('course_sessions').update({ instructor_id: instructorId }).eq('id', sessionId);
+    await client.from('instructor_assignment_logs').insert({
+      instructor_id: instructorId,
+      course_id: session?.courseId ?? null,
+      session_id: sessionId,
+      action: 'assigned',
+      acted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      acted_by_email: currentUser?.email ?? null,
+      notes: roleLabel,
+    });
+    await refreshAllData('instructor-session-assigned');
     return { ok: true };
   };
 
@@ -3455,44 +2844,23 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sessionId
   ) => {
     const session = db.courseSessions.find((s) => s.id === sessionId);
-    const now = new Date().toISOString();
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      await client
-        .from('instructor_sessions')
-        .delete()
-        .eq('instructor_id', instructorId)
-        .eq('session_id', sessionId);
-      await client.from('instructor_assignment_logs').insert({
-        instructor_id: instructorId,
-        course_id: session?.courseId ?? null,
-        session_id: sessionId,
-        action: 'unassigned',
-        acted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        acted_by_email: currentUser?.email ?? null,
-      });
-      await refreshAllData('instructor-session-unassigned');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      instructorSessions: prev.instructorSessions.filter(
-        (a) => !(a.instructorId === instructorId && a.sessionId === sessionId)
-      ),
-      instructorAssignmentLogs: [
-        {
-          id: makeId('ialog'),
-          instructorId,
-          courseId: session?.courseId,
-          sessionId,
-          action: 'unassigned',
-          actedByEmail: currentUser?.email,
-          createdAt: now,
-        },
-        ...prev.instructorAssignmentLogs,
-      ],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    await client
+      .from('instructor_sessions')
+      .delete()
+      .eq('instructor_id', instructorId)
+      .eq('session_id', sessionId);
+    await client.from('instructor_assignment_logs').insert({
+      instructor_id: instructorId,
+      course_id: session?.courseId ?? null,
+      session_id: sessionId,
+      action: 'unassigned',
+      acted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      acted_by_email: currentUser?.email ?? null,
+    });
+    await refreshAllData('instructor-session-unassigned');
     return { ok: true };
   };
 
@@ -3519,74 +2887,52 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: row, error } = await client
-        .from('course_modules')
-        .upsert(
-          {
-            id: mod.id,
-            course_id: mod.courseId,
-            title: mod.title,
-            description: mod.description,
-            objectives: mod.objectives ?? [],
-            cover_image_url: mod.coverImageUrl || null,
-            estimated_minutes: mod.estimatedMinutes ?? 0,
-            prerequisite_module_id: isUuid(mod.prerequisiteModuleId) ? mod.prerequisiteModuleId : null,
-            completion_rule: mod.completionRule ?? 'all_lessons',
-            sort_order: mod.sortOrder,
-            is_published: mod.isPublished,
-          },
-          { onConflict: 'id' }
-        )
-        .select('*')
-        .single();
-      if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('module-saved');
-      return { ok: true, data: mapModuleRow(row as Record<string, unknown>) };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      modules: existing ? prev.modules.map((m) => (m.id === existing.id ? mod : m)) : [...prev.modules, mod],
-    }));
-    return { ok: true, data: mod };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: row, error } = await client
+      .from('course_modules')
+      .upsert(
+        {
+          id: mod.id,
+          course_id: mod.courseId,
+          title: mod.title,
+          description: mod.description,
+          objectives: mod.objectives ?? [],
+          cover_image_url: mod.coverImageUrl || null,
+          estimated_minutes: mod.estimatedMinutes ?? 0,
+          prerequisite_module_id: isUuid(mod.prerequisiteModuleId) ? mod.prerequisiteModuleId : null,
+          completion_rule: mod.completionRule ?? 'all_lessons',
+          sort_order: mod.sortOrder,
+          is_published: mod.isPublished,
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+    if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('module-saved');
+    return { ok: true, data: mapModuleRow(row as Record<string, unknown>) };
   };
 
-  const reorderModules: CpaContextValue['reorderModules'] = async (courseId, orderedModuleIds) => {
+  const reorderModules: CpaContextValue['reorderModules'] = async (_courseId, orderedModuleIds) => {
     const orderMap = new Map(orderedModuleIds.map((id, idx) => [id, idx + 1]));
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      for (const [id, sortOrder] of orderMap.entries()) {
-        await client.from('course_modules').update({ sort_order: sortOrder }).eq('id', id);
-      }
-      await refreshAllData('modules-reordered');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    for (const [id, sortOrder] of orderMap.entries()) {
+      await client.from('course_modules').update({ sort_order: sortOrder }).eq('id', id);
     }
-    setDb((prev) => ({
-      ...prev,
-      modules: prev.modules.map((m) =>
-        m.courseId === courseId && orderMap.has(m.id) ? { ...m, sortOrder: orderMap.get(m.id)! } : m
-      ),
-    }));
+    await refreshAllData('modules-reordered');
     return { ok: true };
   };
 
   const deleteModule: CpaContextValue['deleteModule'] = async (moduleId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('course_modules').delete().eq('id', moduleId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('module-deleted');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      modules: prev.modules.filter((m) => m.id !== moduleId),
-      lessons: prev.lessons.filter((l) => l.moduleId !== moduleId),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('course_modules').delete().eq('id', moduleId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('module-deleted');
     return { ok: true };
   };
 
@@ -3623,105 +2969,84 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: row, error } = await client
-        .from('lessons')
-        .upsert(
-          {
-            id: les.id,
-            module_id: les.moduleId,
-            course_id: les.courseId,
-            title: les.title,
-            description: les.description ?? null,
-            content_type: les.contentType,
-            video_url: les.videoUrl ?? null,
-            video_provider: les.videoProvider ?? null,
-            video_storage_path: les.videoStoragePath ?? null,
-            video_sources: les.videoSources ?? [],
-            captions_url: les.captionsUrl ?? null,
-            thumbnail_url: les.thumbnailUrl ?? null,
-            transcript: les.transcript ?? null,
-            min_watch_percent: les.minWatchPercent ?? 80,
-            text_content: les.textContent,
-            html_content: les.htmlContent ?? null,
-            interactive_data: les.interactiveData ?? {},
-            duration_minutes: les.durationMinutes,
-            sort_order: les.sortOrder,
-            is_free_preview: les.isFreePreview,
-            is_published: les.isPublished,
-            status: les.status ?? 'published',
-          },
-          { onConflict: 'id' }
-        )
-        .select('*')
-        .single();
-      if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: row, error } = await client
+      .from('lessons')
+      .upsert(
+        {
+          id: les.id,
+          module_id: les.moduleId,
+          course_id: les.courseId,
+          title: les.title,
+          description: les.description ?? null,
+          content_type: les.contentType,
+          video_url: les.videoUrl ?? null,
+          video_provider: les.videoProvider ?? null,
+          video_storage_path: les.videoStoragePath ?? null,
+          video_sources: les.videoSources ?? [],
+          captions_url: les.captionsUrl ?? null,
+          thumbnail_url: les.thumbnailUrl ?? null,
+          transcript: les.transcript ?? null,
+          min_watch_percent: les.minWatchPercent ?? 80,
+          text_content: les.textContent,
+          html_content: les.htmlContent ?? null,
+          interactive_data: les.interactiveData ?? {},
+          duration_minutes: les.durationMinutes,
+          sort_order: les.sortOrder,
+          is_free_preview: les.isFreePreview,
+          is_published: les.isPublished,
+          status: les.status ?? 'published',
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+    if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
 
-      // Synchroniser les ressources attachées
-      if (les.resources) {
-        await client.from('lesson_resources').delete().eq('lesson_id', les.id);
-        if (les.resources.length > 0) {
-          await client.from('lesson_resources').insert(
-            les.resources.map((res) => ({
-              id: isUuid(res.id) ? res.id : makeId('res'),
-              lesson_id: les.id,
-              title: res.title,
-              file_type: res.fileType,
-              file_url: res.fileUrl,
-              storage_path: res.storagePath ?? null,
-              mime_type: res.mimeType ?? null,
-              file_size_kb: res.fileSizeKb ?? null,
-              is_downloadable: res.isDownloadable,
-            }))
-          );
-        }
+    // Synchroniser les ressources attachées
+    if (les.resources) {
+      await client.from('lesson_resources').delete().eq('lesson_id', les.id);
+      if (les.resources.length > 0) {
+        await client.from('lesson_resources').insert(
+          les.resources.map((res) => ({
+            id: isUuid(res.id) ? res.id : makeId('res'),
+            lesson_id: les.id,
+            title: res.title,
+            file_type: res.fileType,
+            file_url: res.fileUrl,
+            storage_path: res.storagePath ?? null,
+            mime_type: res.mimeType ?? null,
+            file_size_kb: res.fileSizeKb ?? null,
+            is_downloadable: res.isDownloadable,
+          }))
+        );
       }
-
-      await refreshAllData('lesson-saved');
-      return { ok: true, data: mapLessonRow(row as Record<string, unknown>, les.resources) };
     }
 
-    setDb((prev) => ({
-      ...prev,
-      lessons: existing ? prev.lessons.map((l) => (l.id === existing.id ? les : l)) : [...prev.lessons, les],
-    }));
-    return { ok: true, data: les };
+    await refreshAllData('lesson-saved');
+    return { ok: true, data: mapLessonRow(row as Record<string, unknown>, les.resources) };
   };
 
-  const reorderLessons: CpaContextValue['reorderLessons'] = async (moduleId, orderedLessonIds) => {
+  const reorderLessons: CpaContextValue['reorderLessons'] = async (_moduleId, orderedLessonIds) => {
     const orderMap = new Map(orderedLessonIds.map((id, idx) => [id, idx + 1]));
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      for (const [id, sortOrder] of orderMap.entries()) {
-        await client.from('lessons').update({ sort_order: sortOrder }).eq('id', id);
-      }
-      await refreshAllData('lessons-reordered');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    for (const [id, sortOrder] of orderMap.entries()) {
+      await client.from('lessons').update({ sort_order: sortOrder }).eq('id', id);
     }
-    setDb((prev) => ({
-      ...prev,
-      lessons: prev.lessons.map((l) =>
-        l.moduleId === moduleId && orderMap.has(l.id) ? { ...l, sortOrder: orderMap.get(l.id)! } : l
-      ),
-    }));
+    await refreshAllData('lessons-reordered');
     return { ok: true };
   };
 
   const deleteLesson: CpaContextValue['deleteLesson'] = async (lessonId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('lessons').delete().eq('id', lessonId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('lesson-deleted');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      lessons: prev.lessons.filter((l) => l.id !== lessonId),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('lessons').delete().eq('id', lessonId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('lesson-deleted');
     return { ok: true };
   };
 
@@ -3731,6 +3056,10 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     courseId,
     title,
   }) => {
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Téléversement impossible hors ligne.' };
+
     const uploadRes = await uploadAssetToBucket({
       bucket,
       file,
@@ -3754,59 +3083,48 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
     };
 
-    const client = getSupabaseClient();
-    if (client && isBrowserOnline()) {
-      const { data: row, error } = await client
-        .from('media_assets')
-        .insert({
-          id: asset.id,
-          owner_profile_id: asset.ownerProfileId ?? null,
-          course_id: isUuid(courseId) ? courseId : null,
-          bucket_name: asset.bucketName,
-          storage_path: asset.storagePath,
-          public_url: asset.publicUrl ?? null,
-          title: asset.title,
-          asset_type: asset.assetType,
-          mime_type: asset.mimeType ?? null,
-          file_size_bytes: asset.fileSizeBytes ?? null,
-        })
-        .select('*')
-        .single();
-      if (!error && row) {
-        await refreshAllData('media-asset-uploaded');
-        return { ok: true, data: mapMediaAssetRow(row as Record<string, unknown>) };
-      }
+    const { data: row, error } = await client
+      .from('media_assets')
+      .insert({
+        id: asset.id,
+        owner_profile_id: asset.ownerProfileId ?? null,
+        course_id: isUuid(courseId) ? courseId : null,
+        bucket_name: asset.bucketName,
+        storage_path: asset.storagePath,
+        public_url: asset.publicUrl ?? null,
+        title: asset.title,
+        asset_type: asset.assetType,
+        mime_type: asset.mimeType ?? null,
+        file_size_bytes: asset.fileSizeBytes ?? null,
+      })
+      .select('*')
+      .single();
+    if (error || !row) {
+      return { ok: false, error: parseSupabaseError(error, 'Impossible d’enregistrer le média dans Supabase.').userMessage };
     }
-
-    setDb((prev) => ({
-      ...prev,
-      mediaAssets: [asset, ...prev.mediaAssets],
-    }));
-    return { ok: true, data: asset };
+    await refreshAllData('media-asset-uploaded');
+    return { ok: true, data: mapMediaAssetRow(row as Record<string, unknown>) };
   };
 
   const deleteMediaAsset: CpaContextValue['deleteMediaAsset'] = async (assetId) => {
     const asset = db.mediaAssets.find((a) => a.id === assetId);
     if (!asset) return { ok: false, error: 'Média introuvable.' };
 
-    await removeAssetFromBucket({
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+
+    const remRes = await removeAssetFromBucket({
       bucket: asset.bucketName as StorageBucketName,
       storagePath: asset.storagePath,
     });
-
-    const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('media_assets').delete().eq('id', assetId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('media-asset-deleted');
-      return { ok: true };
+    if (!remRes.ok) {
+      return { ok: false, error: remRes.error || 'Impossible de supprimer le fichier dans Supabase Storage.' };
     }
 
-    setDb((prev) => ({
-      ...prev,
-      mediaAssets: prev.mediaAssets.filter((a) => a.id !== assetId),
-    }));
+    const { error } = await client.from('media_assets').delete().eq('id', assetId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('media-asset-deleted');
     return { ok: true };
   };
 
@@ -3817,59 +3135,34 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ) => {
     const session = db.courseSessions.find((s) => s.id === sessionId);
     if (!session) return { ok: false, error: 'Session introuvable.' };
-    const now = new Date().toISOString();
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: rpcRes, error: rpcErr } = await client.rpc('record_attendance_batch', {
-        p_session_id: sessionId,
-        p_attendance_date: attendanceDate,
-        p_records: records,
-      });
-      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
-        await refreshAllData('attendance-recorded');
-        return { ok: true };
-      }
-      const rows = records.map((r) => ({
-        session_id: sessionId,
-        course_id: session.courseId,
-        student_id: r.studentId,
-        attendance_date: attendanceDate,
-        status: r.status,
-        notes: r.notes?.trim() || null,
-        recorded_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-      }));
-      const { error } = await client
-        .from('student_attendance')
-        .upsert(rows, { onConflict: 'session_id,student_id,attendance_date' });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+
+    const { data: rpcRes, error: rpcErr } = await client.rpc('record_attendance_batch', {
+      p_session_id: sessionId,
+      p_attendance_date: attendanceDate,
+      p_records: records,
+    });
+    if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
       await refreshAllData('attendance-recorded');
       return { ok: true };
     }
-
-    setDb((prev) => {
-      const remaining = prev.studentAttendance.filter(
-        (a) =>
-          !(
-            a.sessionId === sessionId &&
-            a.attendanceDate === attendanceDate &&
-            records.some((r) => r.studentId === a.studentId)
-          )
-      );
-      const added = records.map((r) => ({
-        id: makeId('attd'),
-        sessionId,
-        courseId: session.courseId,
-        studentId: r.studentId,
-        attendanceDate,
-        status: r.status,
-        notes: r.notes,
-        recordedBy: currentUser?.email,
-        updatedAt: now,
-      }));
-      return { ...prev, studentAttendance: [...added, ...remaining] };
-    });
+    const rows = records.map((r) => ({
+      session_id: sessionId,
+      course_id: session.courseId,
+      student_id: r.studentId,
+      attendance_date: attendanceDate,
+      status: r.status,
+      notes: r.notes?.trim() || null,
+      recorded_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+    }));
+    const { error } = await client
+      .from('student_attendance')
+      .upsert(rows, { onConflict: 'session_id,student_id,attendance_date' });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('attendance-recorded');
     return { ok: true };
   };
 
@@ -3885,91 +3178,74 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error: exErr } = await client.from('exams').upsert(
-        {
-          id: normalizedExam.id,
-          course_id: normalizedExam.courseId,
-          module_id: normalizedExam.moduleId ?? null,
-          title: normalizedExam.title,
-          description: normalizedExam.description,
-          duration_minutes: normalizedExam.durationMinutes,
-          passing_score: normalizedExam.passingScore,
-          max_attempts: normalizedExam.maxAttempts,
-          available_from: normalizedExam.availableFrom || null,
-          available_until: normalizedExam.availableUntil || null,
-          shuffle_questions: Boolean(normalizedExam.shuffleQuestions),
-          grading_mode: normalizedExam.gradingMode ?? 'mixed',
-          results_published: normalizedExam.resultsPublished ?? true,
-          is_published: normalizedExam.isPublished,
-        },
-        { onConflict: 'id' }
-      );
-      if (exErr) return { ok: false, error: parseSupabaseError(exErr).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
 
-      const keptIds = normalizedExam.questions.map((q) => q.id);
-      const { data: existingQs } = await client
-        .from('questions')
-        .select('id')
-        .eq('exam_id', normalizedExam.id);
-      const toDelete = (existingQs ?? [])
-        .map((r) => String((r as { id: string }).id))
-        .filter((id) => !keptIds.includes(id));
-      if (toDelete.length > 0) {
-        await client.from('questions').delete().in('id', toDelete);
-      }
-
-      if (normalizedExam.questions.length > 0) {
-        const { error: qErr } = await client.from('questions').upsert(
-          normalizedExam.questions.map((q) => ({
-            id: q.id,
-            exam_id: normalizedExam.id,
-            question_type: q.questionType,
-            prompt: q.prompt,
-            options: q.options,
-            correct_answers: q.correctAnswers,
-            explanation: q.explanation ?? null,
-            points: q.points,
-            sort_order: q.sortOrder,
-          })),
-          { onConflict: 'id' }
-        );
-        if (qErr) return { ok: false, error: parseSupabaseError(qErr).userMessage };
-      }
-
-      await recordAuditRemote(client, 'EXAM_SAVED', 'exams', normalizedExam.id, {
+    const { error: exErr } = await client.from('exams').upsert(
+      {
+        id: normalizedExam.id,
+        course_id: normalizedExam.courseId,
+        module_id: normalizedExam.moduleId ?? null,
         title: normalizedExam.title,
-      });
-      await refreshAllData('exam-saved');
-      return { ok: true, data: normalizedExam };
+        description: normalizedExam.description,
+        duration_minutes: normalizedExam.durationMinutes,
+        passing_score: normalizedExam.passingScore,
+        max_attempts: normalizedExam.maxAttempts,
+        available_from: normalizedExam.availableFrom || null,
+        available_until: normalizedExam.availableUntil || null,
+        shuffle_questions: Boolean(normalizedExam.shuffleQuestions),
+        grading_mode: normalizedExam.gradingMode ?? 'mixed',
+        results_published: normalizedExam.resultsPublished ?? true,
+        is_published: normalizedExam.isPublished,
+      },
+      { onConflict: 'id' }
+    );
+    if (exErr) return { ok: false, error: parseSupabaseError(exErr).userMessage };
+
+    const keptIds = normalizedExam.questions.map((q) => q.id);
+    const { data: existingQs } = await client
+      .from('questions')
+      .select('id')
+      .eq('exam_id', normalizedExam.id);
+    const toDelete = (existingQs ?? [])
+      .map((r) => String((r as { id: string }).id))
+      .filter((id) => !keptIds.includes(id));
+    if (toDelete.length > 0) {
+      await client.from('questions').delete().in('id', toDelete);
     }
 
-    setDb((prev) => {
-      const exists = prev.exams.some((e) => e.id === normalizedExam.id);
-      return {
-        ...prev,
-        exams: exists
-          ? prev.exams.map((e) => (e.id === normalizedExam.id ? normalizedExam : e))
-          : [...prev.exams, normalizedExam],
-      };
+    if (normalizedExam.questions.length > 0) {
+      const { error: qErr } = await client.from('questions').upsert(
+        normalizedExam.questions.map((q) => ({
+          id: q.id,
+          exam_id: normalizedExam.id,
+          question_type: q.questionType,
+          prompt: q.prompt,
+          options: q.options,
+          correct_answers: q.correctAnswers,
+          explanation: q.explanation ?? null,
+          points: q.points,
+          sort_order: q.sortOrder,
+        })),
+        { onConflict: 'id' }
+      );
+      if (qErr) return { ok: false, error: parseSupabaseError(qErr).userMessage };
+    }
+
+    await recordAuditRemote(client, 'EXAM_SAVED', 'exams', normalizedExam.id, {
+      title: normalizedExam.title,
     });
+    await refreshAllData('exam-saved');
     return { ok: true, data: normalizedExam };
   };
 
   const deleteExam: CpaContextValue['deleteExam'] = async (examId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('exams').delete().eq('id', examId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('exam-deleted');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      exams: prev.exams.filter((e) => e.id !== examId),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('exams').delete().eq('id', examId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('exam-deleted');
     return { ok: true };
   };
 
@@ -3986,53 +3262,38 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: row, error } = await client
-        .from('categories')
-        .upsert(
-          {
-            id: cat.id,
-            name: cat.name,
-            slug: cat.slug,
-            description: cat.description,
-            icon_name: cat.iconName,
-            display_order: cat.displayOrder,
-            is_active: cat.isActive,
-          },
-          { onConflict: 'id' }
-        )
-        .select('*')
-        .single();
-      if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'CATEGORY_SAVED', 'categories', cat.id, { name: cat.name });
-      await refreshAllData('category-saved');
-      return { ok: true, data: mapCategoryRow(row as Record<string, unknown>) };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      categories: existing
-        ? prev.categories.map((c) => (c.id === cat.id ? cat : c))
-        : [...prev.categories, cat],
-    }));
-    return { ok: true, data: cat };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: row, error } = await client
+      .from('categories')
+      .upsert(
+        {
+          id: cat.id,
+          name: cat.name,
+          slug: cat.slug,
+          description: cat.description,
+          icon_name: cat.iconName,
+          display_order: cat.displayOrder,
+          is_active: cat.isActive,
+        },
+        { onConflict: 'id' }
+      )
+      .select('*')
+      .single();
+    if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'CATEGORY_SAVED', 'categories', cat.id, { name: cat.name });
+    await refreshAllData('category-saved');
+    return { ok: true, data: mapCategoryRow(row as Record<string, unknown>) };
   };
 
   const deleteCategory: CpaContextValue['deleteCategory'] = async (categoryId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('categories').delete().eq('id', categoryId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'CATEGORY_DELETED', 'categories', categoryId);
-      await refreshAllData('category-deleted');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      categories: prev.categories.filter((c) => c.id !== categoryId),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('categories').delete().eq('id', categoryId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'CATEGORY_DELETED', 'categories', categoryId);
+    await refreshAllData('category-deleted');
     return { ok: true };
   };
 
@@ -4064,91 +3325,79 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error: stErr } = await client.from('students').insert({
-        id: studentId,
-        student_code: studentCode,
-        first_name: student.firstName,
-        last_name: student.lastName,
-        birth_date: student.birthDate,
-        phone: student.phone,
-        email: student.email,
-        address: '',
-        city: student.city,
-        country: student.country,
-        education_level: student.educationLevel,
-        status: 'Inscrit',
-        is_demo: false,
-      });
-      if (stErr) return { ok: false, error: parseSupabaseError(stErr).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
 
-      if (input.courseId) {
-        const course = db.courses.find((c) => c.id === input.courseId);
-        if (course) {
-          const sum = computeFinancialSummary({ course, paidAmount: 0 });
-          const snap = createEnrollmentPriceSnapshot(course, sum);
-          const { error: enrErr } = await client.from('enrollments').insert({
-            id: makeId('enr'),
-            student_id: studentId,
-            course_id: course.id,
-            status: 'Inscrit',
-            access_granted: true,
-            payment_plan: 'full',
-            total_due: snap.totalDue,
-            total_paid: 0,
-            discount_amount: 0,
-            scholarship_amount: 0,
-            price_snapshot_normal: snap.priceSnapshotNormal ?? null,
-            price_snapshot_promo: snap.priceSnapshotPromo ?? null,
-            registration_fee_snapshot: snap.registrationFeeSnapshot ?? null,
-            currency_snapshot: snap.currencySnapshot ?? course.currency,
-            validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-            validated_at: now,
-          });
-          if (enrErr) return { ok: false, error: parseSupabaseError(enrErr).userMessage };
-        }
+    const { error: stErr } = await client.from('students').insert({
+      id: studentId,
+      student_code: studentCode,
+      first_name: student.firstName,
+      last_name: student.lastName,
+      birth_date: student.birthDate,
+      phone: student.phone,
+      email: student.email,
+      address: '',
+      city: student.city,
+      country: student.country,
+      education_level: student.educationLevel,
+      status: 'Inscrit',
+      is_demo: false,
+    });
+    if (stErr) return { ok: false, error: parseSupabaseError(stErr).userMessage };
+
+    if (input.courseId) {
+      const course = db.courses.find((c) => c.id === input.courseId);
+      if (course) {
+        const sum = computeFinancialSummary({ course, paidAmount: 0 });
+        const snap = createEnrollmentPriceSnapshot(course, sum);
+        const { error: enrErr } = await client.from('enrollments').insert({
+          id: makeId('enr'),
+          student_id: studentId,
+          course_id: course.id,
+          status: 'Inscrit',
+          access_granted: true,
+          payment_plan: 'full',
+          total_due: snap.totalDue,
+          total_paid: 0,
+          discount_amount: 0,
+          scholarship_amount: 0,
+          price_snapshot_normal: snap.priceSnapshotNormal ?? null,
+          price_snapshot_promo: snap.priceSnapshotPromo ?? null,
+          registration_fee_snapshot: snap.registrationFeeSnapshot ?? null,
+          currency_snapshot: snap.currencySnapshot ?? course.currency,
+          validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+          validated_at: now,
+        });
+        if (enrErr) return { ok: false, error: parseSupabaseError(enrErr).userMessage };
       }
-
-      await recordAuditRemote(client, 'STUDENT_ADDED_MANUAL', 'students', studentId, {
-        studentCode,
-        email,
-      });
-      await refreshAllData('student-added');
-      return { ok: true, student };
     }
 
-    setDb((prev) => ({
-      ...prev,
-      students: [student, ...prev.students],
-    }));
+    await recordAuditRemote(client, 'STUDENT_ADDED_MANUAL', 'students', studentId, {
+      studentCode,
+      email,
+    });
+    await refreshAllData('student-added');
     return { ok: true, student };
   };
 
   const updateStudentStatus: CpaContextValue['updateStudentStatus'] = async (studentId, status) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('students').update({ status }).eq('id', studentId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'STUDENT_STATUS_CHANGED', 'students', studentId, { status });
-      if (status === 'Suspendu') {
-        const target = db.students.find((s) => s.id === studentId);
-        await recordSecurityRemote(
-          client,
-          target?.email ?? studentId,
-          'account_suspended',
-          '/super-admin',
-          'Compte étudiant suspendu'
-        );
-      }
-      await refreshAllData('student-status-updated');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('students').update({ status }).eq('id', studentId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'STUDENT_STATUS_CHANGED', 'students', studentId, { status });
+    if (status === 'Suspendu') {
+      const target = db.students.find((s) => s.id === studentId);
+      await recordSecurityRemote(
+        client,
+        target?.email ?? studentId,
+        'account_suspended',
+        '/super-admin',
+        'Compte étudiant suspendu'
+      );
     }
-    setDb((prev) => ({
-      ...prev,
-      students: prev.students.map((s) => (s.id === studentId ? { ...s, status } : s)),
-    }));
+    await refreshAllData('student-status-updated');
     return { ok: true };
   };
 
@@ -4167,52 +3416,32 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('enrollments').insert({
-        id: makeId('enr'),
-        student_id: studentId,
-        course_id: courseId,
-        status: grantAccessImmediately ? 'Actif' : 'En attente de paiement',
-        access_granted: grantAccessImmediately,
-        payment_plan: 'full',
-        total_due: snap.totalDue,
-        total_paid: 0,
-        discount_amount: 0,
-        scholarship_amount: 0,
-        price_snapshot_normal: snap.priceSnapshotNormal ?? null,
-        price_snapshot_promo: snap.priceSnapshotPromo ?? null,
-        registration_fee_snapshot: snap.registrationFeeSnapshot ?? null,
-        currency_snapshot: snap.currencySnapshot ?? course.currency,
-        validated_by: grantAccessImmediately && isUuid(currentUser?.id) ? currentUser?.id : null,
-        validated_at: grantAccessImmediately ? now : null,
-      });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'COURSE_ASSIGNED_TO_STUDENT', 'enrollments', studentId, {
-        courseId,
-        grantAccessImmediately,
-      });
-      await refreshAllData('course-assigned');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      enrollments: [
-        {
-          id: makeId('enr'),
-          studentId,
-          courseId,
-          status: grantAccessImmediately ? 'Actif' : 'En attente de paiement',
-          accessGranted: grantAccessImmediately,
-          paymentPlan: 'full',
-          ...snap,
-          totalPaid: 0,
-          enrolledAt: now,
-        },
-        ...prev.enrollments,
-      ],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('enrollments').insert({
+      id: makeId('enr'),
+      student_id: studentId,
+      course_id: courseId,
+      status: grantAccessImmediately ? 'Actif' : 'En attente de paiement',
+      access_granted: grantAccessImmediately,
+      payment_plan: 'full',
+      total_due: snap.totalDue,
+      total_paid: 0,
+      discount_amount: 0,
+      scholarship_amount: 0,
+      price_snapshot_normal: snap.priceSnapshotNormal ?? null,
+      price_snapshot_promo: snap.priceSnapshotPromo ?? null,
+      registration_fee_snapshot: snap.registrationFeeSnapshot ?? null,
+      currency_snapshot: snap.currencySnapshot ?? course.currency,
+      validated_by: grantAccessImmediately && isUuid(currentUser?.id) ? currentUser?.id : null,
+      validated_at: grantAccessImmediately ? now : null,
+    });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'COURSE_ASSIGNED_TO_STUDENT', 'enrollments', studentId, {
+      courseId,
+      grantAccessImmediately,
+    });
+    await refreshAllData('course-assigned');
     return { ok: true };
   };
 
@@ -4223,42 +3452,25 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
     const target = db.enrollments.find((e) => e.id === enrollmentId);
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client
-        .from('enrollments')
-        .update({
-          access_granted: grantAccess,
-          status: grantAccess ? 'Actif' : 'En attente de paiement',
-          validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-          validated_at: now,
-        })
-        .eq('id', enrollmentId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      if (target && grantAccess) {
-        await client.from('students').update({ status: 'Actif' }).eq('id', target.studentId);
-      }
-      await recordAuditRemote(client, 'ENROLLMENT_VALIDATED', 'enrollments', enrollmentId, {
-        grantAccess,
-      });
-      await refreshAllData('enrollment-validated');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client
+      .from('enrollments')
+      .update({
+        access_granted: grantAccess,
+        status: grantAccess ? 'Actif' : 'En attente de paiement',
+        validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        validated_at: now,
+      })
+      .eq('id', enrollmentId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (target && grantAccess) {
+      await client.from('students').update({ status: 'Actif' }).eq('id', target.studentId);
     }
-
-    setDb((prev) => ({
-      ...prev,
-      enrollments: prev.enrollments.map((e) =>
-        e.id === enrollmentId
-          ? {
-              ...e,
-              accessGranted: grantAccess,
-              status: grantAccess ? 'Actif' : 'En attente de paiement',
-              validatedBy: currentUser?.email,
-              validatedAt: now,
-            }
-          : e
-      ),
-    }));
+    await recordAuditRemote(client, 'ENROLLMENT_VALIDATED', 'enrollments', enrollmentId, {
+      grantAccess,
+    });
+    await refreshAllData('enrollment-validated');
     return { ok: true };
   };
 
@@ -4266,98 +3478,54 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const email = input.email.trim().toLowerCase();
     const parts = input.fullName.trim().split(/\s+/);
     const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Création impossible hors ligne.' };
+    const ephemeral = createEphemeralAuthClient();
+    if (!ephemeral) return { ok: false, error: 'Client Auth Supabase indisponible.' };
 
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Création impossible hors ligne.' };
-      const ephemeral = createEphemeralAuthClient();
-      if (!ephemeral) return { ok: false, error: 'Client Auth Supabase indisponible.' };
-
-      const { data: authData, error: authErr } = await ephemeral.auth.signUp({
-        email,
-        password: input.password,
-        options: {
-          data: {
-            first_name: parts[0] || input.fullName,
-            last_name: parts.slice(1).join(' ') || 'Formateur',
-            role_slug: 'instructor',
-          },
+    const { data: authData, error: authErr } = await ephemeral.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        data: {
+          first_name: parts[0] || input.fullName,
+          last_name: parts.slice(1).join(' ') || 'Formateur',
+          role_slug: 'instructor',
         },
-      });
-      if (authErr || !authData.user) {
-        return { ok: false, error: parseSupabaseError(authErr, 'Impossible de créer le compte formateur.').userMessage };
-      }
-
-      const { error: profErr } = await client.from('profiles').upsert({
-        id: authData.user.id,
-        email,
-        first_name: parts[0] || input.fullName,
-        last_name: parts.slice(1).join(' ') || 'Formateur',
-        phone: input.phone,
-        role_slug: 'instructor',
-        is_active: true,
-      });
-      if (profErr) return { ok: false, error: parseSupabaseError(profErr).userMessage };
-
-      const instId = makeId('inst');
-      const { error: instErr } = await client.from('instructors').insert({
-        id: instId,
-        profile_id: authData.user.id,
-        full_name: input.fullName.trim(),
-        email,
-        phone: input.phone,
-        title: input.title,
-        specialties: input.specialties,
-        bio: input.bio,
-        years_experience: input.yearsExperience,
-        is_active: true,
-      });
-      if (instErr) return { ok: false, error: parseSupabaseError(instErr).userMessage };
-
-      await recordAuditRemote(client, 'INSTRUCTOR_CREATED', 'instructors', instId, { email });
-      await refreshAllData('instructor-created');
-      return { ok: true };
+      },
+    });
+    if (authErr || !authData.user) {
+      return { ok: false, error: parseSupabaseError(authErr, 'Impossible de créer le compte formateur.').userMessage };
     }
 
-    if (db.users.some((u) => u.email.toLowerCase() === email)) {
-      return { ok: false, error: 'Cet e-mail est déjà utilisé.' };
-    }
-    const hash = await hashPasswordSecure(input.password);
-    const now = new Date().toISOString();
-    const userId = makeId('u-inst');
+    const { error: profErr } = await client.from('profiles').upsert({
+      id: authData.user.id,
+      email,
+      first_name: parts[0] || input.fullName,
+      last_name: parts.slice(1).join(' ') || 'Formateur',
+      phone: input.phone,
+      role_slug: 'instructor',
+      is_active: true,
+    });
+    if (profErr) return { ok: false, error: parseSupabaseError(profErr).userMessage };
+
     const instId = makeId('inst');
-    setDb((prev) => ({
-      ...prev,
-      users: [
-        {
-          id: userId,
-          email,
-          passwordHash: hash,
-          firstName: parts[0] || input.fullName,
-          lastName: parts.slice(1).join(' ') || 'Formateur',
-          phone: input.phone,
-          role: 'instructor',
-          isActive: true,
-          mfaEnabled: false,
-          createdAt: now,
-        },
-        ...prev.users,
-      ],
-      instructors: [
-        {
-          id: instId,
-          userId,
-          fullName: input.fullName.trim(),
-          email,
-          phone: input.phone,
-          title: input.title,
-          specialties: input.specialties,
-          bio: input.bio,
-          yearsExperience: input.yearsExperience,
-          isActive: true,
-        },
-        ...prev.instructors,
-      ],
-    }));
+    const { error: instErr } = await client.from('instructors').insert({
+      id: instId,
+      profile_id: authData.user.id,
+      full_name: input.fullName.trim(),
+      email,
+      phone: input.phone,
+      title: input.title,
+      specialties: input.specialties,
+      bio: input.bio,
+      years_experience: input.yearsExperience,
+      is_active: true,
+    });
+    if (instErr) return { ok: false, error: parseSupabaseError(instErr).userMessage };
+
+    await recordAuditRemote(client, 'INSTRUCTOR_CREATED', 'instructors', instId, { email });
+    await refreshAllData('instructor-created');
     return { ok: true };
   };
 
@@ -4366,21 +3534,15 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     instructorId
   ) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client
-        .from('courses')
-        .update({ primary_instructor_id: instructorId })
-        .eq('id', courseId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'INSTRUCTOR_ASSIGNED', 'courses', courseId, { instructorId });
-      await refreshAllData('instructor-assigned');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      courses: prev.courses.map((c) => (c.id === courseId ? { ...c, instructorId } : c)),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client
+      .from('courses')
+      .update({ primary_instructor_id: instructorId })
+      .eq('id', courseId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'INSTRUCTOR_ASSIGNED', 'courses', courseId, { instructorId });
+    await refreshAllData('instructor-assigned');
     return { ok: true };
   };
 
@@ -4388,31 +3550,23 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const payment = db.payments.find((p) => p.id === paymentId);
     if (!payment) return { ok: false, error: 'Paiement introuvable.' };
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { data: rpcRes, error: rpcErr } = await client.rpc('confirm_payment_and_grant_access', {
-        p_payment_id: paymentId,
-        p_action: 'En vérification',
-        p_reason: null,
-      });
-      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
-        await refreshAllData('payment-under-review');
-        return { ok: true };
-      }
-      const { error } = await client
-        .from('payments')
-        .update({ status: 'En vérification' })
-        .eq('id', paymentId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { data: rpcRes, error: rpcErr } = await client.rpc('confirm_payment_and_grant_access', {
+      p_payment_id: paymentId,
+      p_action: 'En vérification',
+      p_reason: null,
+    });
+    if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
       await refreshAllData('payment-under-review');
       return { ok: true };
     }
-    setDb((prev) => ({
-      ...prev,
-      payments: prev.payments.map((p) =>
-        p.id === paymentId ? { ...p, status: 'En vérification' } : p
-      ),
-    }));
+    const { error } = await client
+      .from('payments')
+      .update({ status: 'En vérification' })
+      .eq('id', paymentId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('payment-under-review');
     return { ok: true };
   };
 
@@ -4426,99 +3580,65 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const student = db.students.find((s) => s.id === payment.studentId);
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return {
-          ok: false,
-          error: 'Validation de paiement strictement bloquée hors ligne. Reconnectez-vous à Supabase.',
-        };
-      }
-      const { data: rpcRes, error: rpcErr } = await client.rpc('confirm_payment_and_grant_access', {
-        p_payment_id: paymentId,
-        p_action: 'Validé',
-        p_reason: null,
-      });
-      if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
-        await refreshAllData('payment-validated');
-        return { ok: true };
-      }
-
-      const { error: payErr } = await client
-        .from('payments')
-        .update({
-          status: 'Validé',
-          validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-          validated_at: now,
-        })
-        .eq('id', paymentId);
-      if (payErr) return { ok: false, error: parseSupabaseError(payErr).userMessage };
-
-      if (enrollment) {
-        const nextPaid = enrollment.totalPaid + payment.amount;
-        const { error: enrErr } = await client
-          .from('enrollments')
-          .update({
-            total_paid: nextPaid,
-            access_granted: true,
-            status: 'Actif',
-            validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-            validated_at: now,
-          })
-          .eq('id', enrollment.id);
-        if (enrErr) return { ok: false, error: parseSupabaseError(enrErr).userMessage };
-      }
-
-      await client.from('students').update({ status: 'Actif' }).eq('id', payment.studentId);
-
-      await client.from('notifications').insert({
-        recipient_profile_id: isUuid(student?.userId) ? student?.userId : null,
-        recipient_role: 'student',
-        notif_type: 'payment_validated',
-        title: `Paiement validé (${payment.reference})`,
-        body: `Votre paiement de ${payment.amount} ${payment.currency} est validé. Accès au cours activé.`,
-        channel: 'internal',
-        is_read: false,
-      });
-
-      await recordAuditRemote(client, 'PAYMENT_VALIDATED', 'payments', paymentId, {
-        amount: payment.amount,
-        reference: payment.reference,
-      });
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      return {
+        ok: false,
+        error: 'Validation de paiement strictement bloquée hors ligne. Reconnectez-vous à Supabase.',
+      };
+    }
+    const { data: rpcRes, error: rpcErr } = await client.rpc('confirm_payment_and_grant_access', {
+      p_payment_id: paymentId,
+      p_action: 'Validé',
+      p_reason: null,
+    });
+    if (!rpcErr && (rpcRes as { ok?: boolean } | null)?.ok) {
       await refreshAllData('payment-validated');
       return { ok: true };
     }
 
-    if (!isBrowserOnline()) {
-      return { ok: false, error: 'Validation de paiement strictement bloquée hors ligne.' };
+    const { error: payErr } = await client
+      .from('payments')
+      .update({
+        status: 'Validé',
+        validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        validated_at: now,
+      })
+      .eq('id', paymentId);
+    if (payErr) return { ok: false, error: parseSupabaseError(payErr).userMessage };
+
+    if (enrollment) {
+      const nextPaid = enrollment.totalPaid + payment.amount;
+      const { error: enrErr } = await client
+        .from('enrollments')
+        .update({
+          total_paid: nextPaid,
+          access_granted: true,
+          status: 'Actif',
+          validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+          validated_at: now,
+        })
+        .eq('id', enrollment.id);
+      if (enrErr) return { ok: false, error: parseSupabaseError(enrErr).userMessage };
     }
-    setDb((prev) => ({
-      ...prev,
-      payments: prev.payments.map((p) =>
-        p.id === paymentId
-          ? { ...p, status: 'Validé', validatedBy: currentUser?.email, validatedAt: now }
-          : p
-      ),
-      enrollments: prev.enrollments.map((e) =>
-        e.id === payment.enrollmentId
-          ? {
-              ...e,
-              totalPaid: e.totalPaid + payment.amount,
-              accessGranted: true,
-              status: 'Actif',
-              validatedBy: currentUser?.email,
-              validatedAt: now,
-            }
-          : e
-      ),
-      learningEntitlements: prev.learningEntitlements.map((le) =>
-        le.enrollmentId === payment.enrollmentId
-          ? { ...le, isActive: true, grantedReason: `Paiement ${payment.reference} validé`, grantedAt: now }
-          : le
-      ),
-      students: prev.students.map((s) =>
-        s.id === payment.studentId ? { ...s, status: 'Actif' } : s
-      ),
-    }));
+
+    await client.from('students').update({ status: 'Actif' }).eq('id', payment.studentId);
+
+    await client.from('notifications').insert({
+      recipient_profile_id: isUuid(student?.userId) ? student?.userId : null,
+      recipient_role: 'student',
+      notif_type: 'payment_validated',
+      title: `Paiement validé (${payment.reference})`,
+      body: `Votre paiement de ${payment.amount} ${payment.currency} est validé. Accès au cours activé.`,
+      channel: 'internal',
+      is_read: false,
+    });
+
+    await recordAuditRemote(client, 'PAYMENT_VALIDATED', 'payments', paymentId, {
+      amount: payment.amount,
+      reference: payment.reference,
+    });
+    await refreshAllData('payment-validated');
     return { ok: true };
   };
 
@@ -4528,41 +3648,32 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client
-        .from('payments')
-        .update({
-          status: 'Refusé',
-          rejection_reason: reason,
-          validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-          validated_at: now,
-        })
-        .eq('id', paymentId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client
+      .from('payments')
+      .update({
+        status: 'Refusé',
+        rejection_reason: reason,
+        validated_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+        validated_at: now,
+      })
+      .eq('id', paymentId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
 
-      if (payment) {
-        await client.from('notifications').insert({
-          recipient_profile_id: isUuid(student?.userId) ? student?.userId : null,
-          recipient_role: 'student',
-          notif_type: 'payment_refused',
-          title: `Paiement refusé (${payment.reference})`,
-          body: `Motif : ${reason}`,
-          channel: 'internal',
-          is_read: false,
-        });
-      }
-      await recordAuditRemote(client, 'PAYMENT_REFUSED', 'payments', paymentId, { reason });
-      await refreshAllData('payment-refused');
-      return { ok: true };
+    if (payment) {
+      await client.from('notifications').insert({
+        recipient_profile_id: isUuid(student?.userId) ? student?.userId : null,
+        recipient_role: 'student',
+        notif_type: 'payment_refused',
+        title: `Paiement refusé (${payment.reference})`,
+        body: `Motif : ${reason}`,
+        channel: 'internal',
+        is_read: false,
+      });
     }
-
-    setDb((prev) => ({
-      ...prev,
-      payments: prev.payments.map((p) =>
-        p.id === paymentId ? { ...p, status: 'Refusé', rejectionReason: reason, validatedAt: now } : p
-      ),
-    }));
+    await recordAuditRemote(client, 'PAYMENT_REFUSED', 'payments', paymentId, { reason });
+    await refreshAllData('payment-refused');
     return { ok: true };
   };
 
@@ -4575,37 +3686,23 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client
-        .from('payments')
-        .update({ status: 'Remboursé', validated_at: now })
-        .eq('id', paymentId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      if (enrollment) {
-        await client
-          .from('enrollments')
-          .update({ total_paid: Math.max(0, enrollment.totalPaid - payment.amount) })
-          .eq('id', enrollment.id);
-      }
-      await recordAuditRemote(client, 'PAYMENT_REFUNDED', 'payments', paymentId, {
-        amount: payment.amount,
-      });
-      await refreshAllData('payment-refunded');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client
+      .from('payments')
+      .update({ status: 'Remboursé', validated_at: now })
+      .eq('id', paymentId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (enrollment) {
+      await client
+        .from('enrollments')
+        .update({ total_paid: Math.max(0, enrollment.totalPaid - payment.amount) })
+        .eq('id', enrollment.id);
     }
-
-    setDb((prev) => ({
-      ...prev,
-      payments: prev.payments.map((p) =>
-        p.id === paymentId ? { ...p, status: 'Remboursé', validatedAt: now } : p
-      ),
-      enrollments: prev.enrollments.map((e) =>
-        e.id === payment.enrollmentId
-          ? { ...e, totalPaid: Math.max(0, e.totalPaid - payment.amount) }
-          : e
-      ),
-    }));
+    await recordAuditRemote(client, 'PAYMENT_REFUNDED', 'payments', paymentId, {
+      amount: payment.amount,
+    });
+    await refreshAllData('payment-refunded');
     return { ok: true };
   };
 
@@ -4614,69 +3711,46 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     items
   ) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      await client.from('installments').delete().eq('enrollment_id', enrollmentId);
-      if (items.length > 0) {
-        const { error } = await client.from('installments').insert(
-          items.map((item) => ({
-            enrollment_id: enrollmentId,
-            installment_number: item.installmentNumber,
-            amount_due: item.amountDue,
-            amount_paid: 0,
-            due_date: item.dueDate,
-            status: item.status ?? 'pending',
-          }))
-        );
-        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      }
-      await refreshAllData('installments-saved');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    await client.from('installments').delete().eq('enrollment_id', enrollmentId);
+    if (items.length > 0) {
+      const { error } = await client.from('installments').insert(
+        items.map((item) => ({
+          enrollment_id: enrollmentId,
+          installment_number: item.installmentNumber,
+          amount_due: item.amountDue,
+          amount_paid: 0,
+          due_date: item.dueDate,
+          status: item.status ?? 'pending',
+        }))
+      );
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
     }
-    setDb((prev) => ({
-      ...prev,
-      installments: [
-        ...prev.installments.filter((i) => i.enrollmentId !== enrollmentId),
-        ...items.map((item) => ({
-          id: makeId('instm'),
-          enrollmentId,
-          installmentNumber: item.installmentNumber,
-          amountDue: item.amountDue,
-          amountPaid: 0,
-          dueDate: item.dueDate,
-          status: item.status ?? ('pending' as const),
-        })),
-      ],
-    }));
+    await refreshAllData('installments-saved');
     return { ok: true };
   };
 
   const savePaymentMethod: CpaContextValue['savePaymentMethod'] = async (method) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('payment_methods').upsert(
-        {
-          code: method.code,
-          name: method.name,
-          instructions: method.instructions,
-          account_number: method.accountNumber,
-          is_automated: method.isAutomated,
-          is_enabled: method.isEnabled,
-        },
-        { onConflict: 'code' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'PAYMENT_METHOD_UPDATED', 'payment_methods', method.code, {
-        enabled: method.isEnabled,
-      });
-      await refreshAllData('payment-method-saved');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      paymentMethods: prev.paymentMethods.map((m) => (m.code === method.code ? method : m)),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('payment_methods').upsert(
+      {
+        code: method.code,
+        name: method.name,
+        instructions: method.instructions,
+        account_number: method.accountNumber,
+        is_automated: method.isAutomated,
+        is_enabled: method.isEnabled,
+      },
+      { onConflict: 'code' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'PAYMENT_METHOD_UPDATED', 'payment_methods', method.code, {
+      enabled: method.isEnabled,
+    });
+    await refreshAllData('payment-method-saved');
     return { ok: true };
   };
 
@@ -4684,33 +3758,24 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const discId = isUuid(disc.id) ? disc.id! : makeId('disc');
     const codeUpper = disc.code.trim().toUpperCase();
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('discounts').upsert(
-        {
-          id: discId,
-          code: codeUpper,
-          description: disc.description,
-          discount_type: disc.discountType,
-          value: disc.value,
-          course_id: disc.courseId || null,
-          max_uses: disc.maxUses ?? null,
-          is_active: disc.isActive,
-        },
-        { onConflict: 'id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'DISCOUNT_SAVED', 'discounts', codeUpper);
-      await refreshAllData('discount-saved');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      discounts: disc.id
-        ? prev.discounts.map((d) => (d.id === disc.id ? { ...d, ...disc, code: codeUpper } : d))
-        : [{ ...disc, id: discId, code: codeUpper, usesCount: 0 }, ...prev.discounts],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('discounts').upsert(
+      {
+        id: discId,
+        code: codeUpper,
+        description: disc.description,
+        discount_type: disc.discountType,
+        value: disc.value,
+        course_id: disc.courseId || null,
+        max_uses: disc.maxUses ?? null,
+        is_active: disc.isActive,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'DISCOUNT_SAVED', 'discounts', codeUpper);
+    await refreshAllData('discount-saved');
     return { ok: true };
   };
 
@@ -4730,69 +3795,46 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('scholarships').insert({
-        id: sch.id,
-        student_id: sch.studentId,
-        course_id: sch.courseId || null,
-        title: sch.title,
-        coverage_type: sch.coverageType,
-        coverage_value: sch.coverageValue,
-        approved_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        status: 'active',
-        notes: sch.notes ?? null,
-      });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('scholarships').insert({
+      id: sch.id,
+      student_id: sch.studentId,
+      course_id: sch.courseId || null,
+      title: sch.title,
+      coverage_type: sch.coverageType,
+      coverage_value: sch.coverageValue,
+      approved_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      status: 'active',
+      notes: sch.notes ?? null,
+    });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
 
-      const targetEnrollments = db.enrollments.filter(
-        (e) => e.studentId === input.studentId && (!input.courseId || e.courseId === input.courseId)
-      );
-      for (const e of targetEnrollments) {
-        const credit =
-          input.coverageType === 'full_exemption'
-            ? e.totalDue
-            : input.coverageType === 'percentage'
-              ? Math.round((e.totalDue * input.coverageValue) / 100)
-              : input.coverageValue;
-        await client
-          .from('enrollments')
-          .update({
-            scholarship_amount: Math.min(e.totalDue, credit),
-            access_granted: input.coverageType === 'full_exemption' ? true : e.accessGranted,
-            status: input.coverageType === 'full_exemption' ? 'Actif' : e.status,
-          })
-          .eq('id', e.id);
-      }
-
-      await recordAuditRemote(client, 'SCHOLARSHIP_GRANTED', 'scholarships', sch.id, {
-        studentId: input.studentId,
-        title: input.title,
-      });
-      await refreshAllData('scholarship-granted');
-      return { ok: true };
+    const targetEnrollments = db.enrollments.filter(
+      (e) => e.studentId === input.studentId && (!input.courseId || e.courseId === input.courseId)
+    );
+    for (const e of targetEnrollments) {
+      const credit =
+        input.coverageType === 'full_exemption'
+          ? e.totalDue
+          : input.coverageType === 'percentage'
+            ? Math.round((e.totalDue * input.coverageValue) / 100)
+            : input.coverageValue;
+      await client
+        .from('enrollments')
+        .update({
+          scholarship_amount: Math.min(e.totalDue, credit),
+          access_granted: input.coverageType === 'full_exemption' ? true : e.accessGranted,
+          status: input.coverageType === 'full_exemption' ? 'Actif' : e.status,
+        })
+        .eq('id', e.id);
     }
 
-    setDb((prev) => ({
-      ...prev,
-      scholarships: [sch, ...prev.scholarships],
-      enrollments: prev.enrollments.map((e) => {
-        if (e.studentId !== input.studentId) return e;
-        if (input.courseId && e.courseId !== input.courseId) return e;
-        const credit =
-          input.coverageType === 'full_exemption'
-            ? e.totalDue
-            : input.coverageType === 'percentage'
-              ? Math.round((e.totalDue * input.coverageValue) / 100)
-              : input.coverageValue;
-        return {
-          ...e,
-          scholarshipAmount: Math.min(e.totalDue, credit),
-          accessGranted: input.coverageType === 'full_exemption' ? true : e.accessGranted,
-          status: input.coverageType === 'full_exemption' ? 'Actif' : e.status,
-        };
-      }),
-    }));
+    await recordAuditRemote(client, 'SCHOLARSHIP_GRANTED', 'scholarships', sch.id, {
+      studentId: input.studentId,
+      title: input.title,
+    });
+    await refreshAllData('scholarship-granted');
     return { ok: true };
   };
 
@@ -4858,123 +3900,90 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Délivrance impossible hors ligne.' };
-      const { error } = await client.from('certificates').insert({
-        id: cert.id,
-        certificate_number: cert.certificateNumber,
-        verification_hash: cert.verificationHash,
-        student_id: cert.studentId,
-        course_id: cert.courseId,
-        student_full_name: cert.studentFullName,
-        course_title: cert.courseTitle,
-        duration_label: cert.durationLabel,
-        final_score: cert.finalScore,
-        issued_at: cert.issuedAt,
-        authorized_signatory: cert.authorizedSignatory,
-        issuance_mode: cert.issuanceMode,
-        issued_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        status: 'valid',
-      });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Délivrance impossible hors ligne.' };
+    const { error } = await client.from('certificates').insert({
+      id: cert.id,
+      certificate_number: cert.certificateNumber,
+      verification_hash: cert.verificationHash,
+      student_id: cert.studentId,
+      course_id: cert.courseId,
+      student_full_name: cert.studentFullName,
+      course_title: cert.courseTitle,
+      duration_label: cert.durationLabel,
+      final_score: cert.finalScore,
+      issued_at: cert.issuedAt,
+      authorized_signatory: cert.authorizedSignatory,
+      issuance_mode: cert.issuanceMode,
+      issued_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      status: 'valid',
+    });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
 
-      await client.from('enrollments').update({ status: 'Diplômé' }).eq('id', enrollment.id);
-      await client.from('students').update({ status: 'Diplômé' }).eq('id', studentId);
-      await client.from('notifications').insert({
-        recipient_profile_id: isUuid(student.userId) ? student.userId : null,
-        recipient_role: 'student',
-        notif_type: 'certificate_issued',
-        title: `Certificat délivré (${cert.certificateNumber})`,
-        body: `Votre certificat pour "${course.title}" est disponible et vérifiable par QR code.`,
-        channel: 'internal',
-        is_read: false,
-      });
+    await client.from('enrollments').update({ status: 'Diplômé' }).eq('id', enrollment.id);
+    await client.from('students').update({ status: 'Diplômé' }).eq('id', studentId);
+    await client.from('notifications').insert({
+      recipient_profile_id: isUuid(student.userId) ? student.userId : null,
+      recipient_role: 'student',
+      notif_type: 'certificate_issued',
+      title: `Certificat délivré (${cert.certificateNumber})`,
+      body: `Votre certificat pour "${course.title}" est disponible et vérifiable par QR code.`,
+      channel: 'internal',
+      is_read: false,
+    });
 
-      await recordAuditRemote(client, 'CERTIFICATE_ISSUED', 'certificates', cert.id, {
-        certificateNumber: cert.certificateNumber,
-        manualOverride,
-      });
-      await refreshAllData('certificate-issued');
-      return { ok: true, certificate: cert };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      certificates: [cert, ...prev.certificates],
-      enrollments: prev.enrollments.map((e) =>
-        e.id === enrollment.id ? { ...e, status: 'Diplômé' } : e
-      ),
-      students: prev.students.map((s) => (s.id === studentId ? { ...s, status: 'Diplômé' } : s)),
-    }));
+    await recordAuditRemote(client, 'CERTIFICATE_ISSUED', 'certificates', cert.id, {
+      certificateNumber: cert.certificateNumber,
+      manualOverride,
+    });
+    await refreshAllData('certificate-issued');
     return { ok: true, certificate: cert };
   };
 
   const revokeCertificate: CpaContextValue['revokeCertificate'] = async (certificateId) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client
-        .from('certificates')
-        .update({ status: 'revoked' })
-        .eq('id', certificateId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'CERTIFICATE_REVOKED', 'certificates', certificateId);
-      await refreshAllData('certificate-revoked');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      certificates: prev.certificates.map((c) =>
-        c.id === certificateId ? { ...c, status: 'revoked' } : c
-      ),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client
+      .from('certificates')
+      .update({ status: 'revoked' })
+      .eq('id', certificateId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'CERTIFICATE_REVOKED', 'certificates', certificateId);
+    await refreshAllData('certificate-revoked');
     return { ok: true };
   };
 
   const saveTestimonial: CpaContextValue['saveTestimonial'] = async (t) => {
     const id = isUuid(t.id) ? t.id! : makeId('test');
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('testimonials').upsert(
-        {
-          id,
-          author_name: t.authorName,
-          author_role: t.authorRole,
-          course_title: t.courseTitle,
-          quote: t.quote,
-          outcome_summary: t.outcomeSummary,
-          status: t.status,
-          is_demo: Boolean(t.isDemo),
-        },
-        { onConflict: 'id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('testimonial-saved');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      testimonials: t.id
-        ? prev.testimonials.map((item) => (item.id === t.id ? { ...item, ...t } : item))
-        : [{ ...t, id, createdAt: new Date().toISOString() }, ...prev.testimonials],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('testimonials').upsert(
+      {
+        id,
+        author_name: t.authorName,
+        author_role: t.authorRole,
+        course_title: t.courseTitle,
+        quote: t.quote,
+        outcome_summary: t.outcomeSummary,
+        status: t.status,
+        is_demo: Boolean(t.isDemo),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('testimonial-saved');
     return { ok: true };
   };
 
   const setTestimonialStatus: CpaContextValue['setTestimonialStatus'] = async (id, status) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('testimonials').update({ status }).eq('id', id);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('testimonial-status-updated');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      testimonials: prev.testimonials.map((t) => (t.id === id ? { ...t, status } : t)),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('testimonials').update({ status }).eq('id', id);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('testimonial-status-updated');
     return { ok: true };
   };
 
@@ -4982,58 +3991,44 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const id = isUuid(n.id) ? n.id! : makeId('news');
     const slug = n.slug || slugify(n.title, 'actualite');
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('news').upsert(
-        {
-          id,
-          title: n.title,
-          slug,
-          excerpt: n.excerpt,
-          body: n.body,
-          category: n.category,
-          is_published: n.isPublished,
-          published_at: n.publishedAt || new Date().toISOString(),
-          is_demo: Boolean(n.isDemo),
-        },
-        { onConflict: 'id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('news-saved');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      news: n.id
-        ? prev.news.map((item) => (item.id === n.id ? { ...item, ...n, slug } : item))
-        : [{ ...n, id, slug }, ...prev.news],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('news').upsert(
+      {
+        id,
+        title: n.title,
+        slug,
+        excerpt: n.excerpt,
+        body: n.body,
+        category: n.category,
+        is_published: n.isPublished,
+        published_at: n.publishedAt || new Date().toISOString(),
+        is_demo: Boolean(n.isDemo),
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('news-saved');
     return { ok: true };
   };
 
   const saveFaq: CpaContextValue['saveFaq'] = async (f) => {
     const id = isUuid(f.id) ? f.id! : makeId('faq');
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('faqs').upsert(
-        {
-          id,
-          question: f.question,
-          answer: f.answer,
-          display_order: f.displayOrder,
-          is_published: f.isPublished,
-        },
-        { onConflict: 'id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('faq-saved');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      faqs: f.id ? prev.faqs.map((item) => (item.id === f.id ? { ...item, ...f } : item)) : [...prev.faqs, { ...f, id }],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('faqs').upsert(
+      {
+        id,
+        question: f.question,
+        answer: f.answer,
+        display_order: f.displayOrder,
+        is_published: f.isPublished,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('faq-saved');
     return { ok: true };
   };
 
@@ -5043,41 +4038,22 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     targetRole,
   }) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('notifications').insert({
-        recipient_role: targetRole,
-        notif_type: 'announcement',
-        title,
-        body,
-        channel: 'internal',
-        is_read: false,
-      });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'ANNOUNCEMENT_SENT', 'notifications', undefined, {
-        title,
-        targetRole,
-      });
-      await refreshAllData('announcement-sent');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      notifications: [
-        {
-          id: makeId('notif'),
-          recipientRole: targetRole,
-          notifType: 'announcement',
-          title,
-          body,
-          channel: 'internal',
-          isRead: false,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.notifications,
-      ],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('notifications').insert({
+      recipient_role: targetRole,
+      notif_type: 'announcement',
+      title,
+      body,
+      channel: 'internal',
+      is_read: false,
+    });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'ANNOUNCEMENT_SENT', 'notifications', undefined, {
+      title,
+      targetRole,
+    });
+    await refreshAllData('announcement-sent');
     return { ok: true };
   };
 
@@ -5089,96 +4065,61 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     sessionId,
     expiresAt,
   }) => {
-    const now = new Date().toISOString();
     const id = makeId('ann');
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('announcements').insert({
-        id,
-        title: title.trim(),
-        content: content.trim(),
-        target_audience: targetAudience,
-        course_id: isUuid(courseId) ? courseId : null,
-        session_id: isUuid(sessionId) ? sessionId : null,
-        expires_at: expiresAt || null,
-        created_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        is_published: true,
-      });
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('targeted-announcement-published');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      announcements: [
-        {
-          id,
-          title: title.trim(),
-          content: content.trim(),
-          targetAudience,
-          courseId,
-          sessionId,
-          expiresAt,
-          createdBy: currentUser?.email,
-          isPublished: true,
-          createdAt: now,
-        },
-        ...prev.announcements,
-      ],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('announcements').insert({
+      id,
+      title: title.trim(),
+      content: content.trim(),
+      target_audience: targetAudience,
+      course_id: isUuid(courseId) ? courseId : null,
+      session_id: isUuid(sessionId) ? sessionId : null,
+      expires_at: expiresAt || null,
+      created_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      is_published: true,
+    });
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('targeted-announcement-published');
     return { ok: true };
   };
 
   const saveNotificationTemplate: CpaContextValue['saveNotificationTemplate'] = async (tpl) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('notification_templates').upsert(
-        {
-          id: isUuid(tpl.id) ? tpl.id : makeId('tpl'),
-          code: tpl.code,
-          title: tpl.title,
-          subject: tpl.subject,
-          body_template: tpl.bodyTemplate,
-          channel: tpl.channel,
-          is_active: tpl.isActive,
-        },
-        { onConflict: 'code' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('template-saved');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      notificationTemplates: prev.notificationTemplates.map((t) => (t.id === tpl.id ? tpl : t)),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('notification_templates').upsert(
+      {
+        id: isUuid(tpl.id) ? tpl.id : makeId('tpl'),
+        code: tpl.code,
+        title: tpl.title,
+        subject: tpl.subject,
+        body_template: tpl.bodyTemplate,
+        channel: tpl.channel,
+        is_active: tpl.isActive,
+      },
+      { onConflict: 'code' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('template-saved');
     return { ok: true };
   };
 
   const replySupportMessage: CpaContextValue['replySupportMessage'] = async (msgId, replyText) => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client
-        .from('support_messages')
-        .update({
-          status: 'resolved',
-          reply_text: replyText,
-          replied_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        })
-        .eq('id', msgId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await refreshAllData('support-replied');
-      return { ok: true };
-    }
-    setDb((prev) => ({
-      ...prev,
-      supportMessages: prev.supportMessages.map((m) =>
-        m.id === msgId ? { ...m, status: 'resolved', replyText, repliedBy: currentUser?.email } : m
-      ),
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client
+      .from('support_messages')
+      .update({
+        status: 'resolved',
+        reply_text: replyText,
+        replied_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      })
+      .eq('id', msgId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await refreshAllData('support-replied');
     return { ok: true };
   };
 
@@ -5188,66 +4129,41 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const email = input.email.trim().toLowerCase();
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const ephemeral = createEphemeralAuthClient();
-      if (!ephemeral) return { ok: false, error: 'Client Auth Supabase indisponible.' };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const ephemeral = createEphemeralAuthClient();
+    if (!ephemeral) return { ok: false, error: 'Client Auth Supabase indisponible.' };
 
-      const { data: authData, error: authErr } = await ephemeral.auth.signUp({
-        email,
-        password: input.password,
-        options: {
-          data: {
-            first_name: input.firstName.trim(),
-            last_name: input.lastName.trim(),
-            role_slug: 'admin',
-          },
+    const { data: authData, error: authErr } = await ephemeral.auth.signUp({
+      email,
+      password: input.password,
+      options: {
+        data: {
+          first_name: input.firstName.trim(),
+          last_name: input.lastName.trim(),
+          role_slug: 'admin',
         },
-      });
-      if (authErr || !authData.user) {
-        return { ok: false, error: parseSupabaseError(authErr, 'Impossible de créer le compte administrateur.').userMessage };
-      }
-
-      const { error: profErr } = await client.from('profiles').upsert({
-        id: authData.user.id,
-        email,
-        first_name: input.firstName.trim(),
-        last_name: input.lastName.trim(),
-        role_slug: 'admin',
-        is_active: true,
-      });
-      if (profErr) return { ok: false, error: parseSupabaseError(profErr).userMessage };
-
-      await recordAuditRemote(client, 'ADMIN_USER_CREATED', 'users', authData.user.id, {
-        email,
-        role: 'admin',
-      });
-      await refreshAllData('admin-created');
-      return { ok: true };
+      },
+    });
+    if (authErr || !authData.user) {
+      return { ok: false, error: parseSupabaseError(authErr, 'Impossible de créer le compte administrateur.').userMessage };
     }
 
-    if (db.users.some((u) => u.email.toLowerCase() === email)) {
-      return { ok: false, error: 'Un compte existe déjà avec cet e-mail.' };
-    }
-    const hash = await hashPasswordSecure(input.password);
-    const id = makeId('adm');
-    setDb((prev) => ({
-      ...prev,
-      users: [
-        {
-          id,
-          email,
-          passwordHash: hash,
-          firstName: input.firstName.trim(),
-          lastName: input.lastName.trim(),
-          role: 'admin',
-          isActive: true,
-          mfaEnabled: false,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev.users,
-      ],
-    }));
+    const { error: profErr } = await client.from('profiles').upsert({
+      id: authData.user.id,
+      email,
+      first_name: input.firstName.trim(),
+      last_name: input.lastName.trim(),
+      role_slug: 'admin',
+      is_active: true,
+    });
+    if (profErr) return { ok: false, error: parseSupabaseError(profErr).userMessage };
+
+    await recordAuditRemote(client, 'ADMIN_USER_CREATED', 'users', authData.user.id, {
+      email,
+      role: 'admin',
+    });
+    await refreshAllData('admin-created');
     return { ok: true };
   };
 
@@ -5262,37 +4178,29 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Modification des rôles strictement bloquée hors ligne.' };
-      }
-      const { error } = await client
-        .from('profiles')
-        .update({ role_slug: role, is_active: isActive })
-        .eq('id', userId);
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-
-      await recordAuditRemote(client, 'USER_ROLE_OR_STATUS_UPDATED', 'users', userId, {
-        role,
-        isActive,
-      });
-      await recordSecurityRemote(
-        client,
-        targetUser?.email ?? userId,
-        'role_changed',
-        '/super-admin',
-        `Nouveau rôle: ${role}, Actif: ${isActive}`,
-        userId
-      );
-      await refreshAllData('user-role-updated');
-      return { ok: true };
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Modification des rôles strictement bloquée hors ligne.' };
     }
+    const { error } = await client
+      .from('profiles')
+      .update({ role_slug: role, is_active: isActive })
+      .eq('id', userId);
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
 
-    if (!isBrowserOnline()) return { ok: false, error: 'Modification des rôles bloquée hors ligne.' };
-    setDb((prev) => ({
-      ...prev,
-      users: prev.users.map((u) => (u.id === userId ? { ...u, role, isActive } : u)),
-    }));
+    await recordAuditRemote(client, 'USER_ROLE_OR_STATUS_UPDATED', 'users', userId, {
+      role,
+      isActive,
+    });
+    await recordSecurityRemote(
+      client,
+      targetUser?.email ?? userId,
+      'role_changed',
+      '/super-admin',
+      `Nouveau rôle: ${role}, Actif: ${isActive}`,
+      userId
+    );
+    await refreshAllData('user-role-updated');
     return { ok: true };
   };
 
@@ -5304,60 +4212,43 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { ok: false, error: 'Les autorisations du Super Administrateur sont immuables.' };
     }
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) {
-        return { ok: false, error: 'Modification RBAC strictement bloquée hors ligne.' };
-      }
-      const [{ data: roleRow }, { data: permRow }] = await Promise.all([
-        client.from('roles').select('id').eq('slug', roleSlug).maybeSingle(),
-        client.from('permissions').select('id').eq('code', permissionCode).maybeSingle(),
-      ]);
-      if (!roleRow || !permRow) {
-        return { ok: false, error: 'Rôle ou permission introuvable dans Supabase.' };
-      }
-      const roleId = String((roleRow as { id: string }).id);
-      const permId = String((permRow as { id: string }).id);
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) {
+      return { ok: false, error: 'Modification RBAC strictement bloquée hors ligne.' };
+    }
+    const [{ data: roleRow }, { data: permRow }] = await Promise.all([
+      client.from('roles').select('id').eq('slug', roleSlug).maybeSingle(),
+      client.from('permissions').select('id').eq('code', permissionCode).maybeSingle(),
+    ]);
+    if (!roleRow || !permRow) {
+      return { ok: false, error: 'Rôle ou permission introuvable dans Supabase.' };
+    }
+    const roleId = String((roleRow as { id: string }).id);
+    const permId = String((permRow as { id: string }).id);
 
-      const { data: existing } = await client
-        .from('role_permissions')
-        .select('id')
-        .eq('role_id', roleId)
-        .eq('permission_id', permId)
-        .maybeSingle();
+    const { data: existing } = await client
+      .from('role_permissions')
+      .select('id')
+      .eq('role_id', roleId)
+      .eq('permission_id', permId)
+      .maybeSingle();
 
-      if (existing) {
-        const { error } = await client.from('role_permissions').delete().eq('id', (existing as { id: string }).id);
-        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      } else {
-        const { error } = await client.from('role_permissions').insert({
-          role_id: roleId,
-          permission_id: permId,
-          granted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
-        });
-        if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      }
-
-      await recordAuditRemote(client, 'RBAC_PERMISSION_TOGGLED', 'roles', roleSlug, {
-        permissionCode,
+    if (existing) {
+      const { error } = await client.from('role_permissions').delete().eq('id', (existing as { id: string }).id);
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    } else {
+      const { error } = await client.from('role_permissions').insert({
+        role_id: roleId,
+        permission_id: permId,
+        granted_by: isUuid(currentUser?.id) ? currentUser?.id : null,
       });
-      await refreshAllData('rbac-toggled');
-      return { ok: true };
+      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
     }
 
-    if (!isBrowserOnline()) return { ok: false, error: 'Modification RBAC bloquée hors ligne.' };
-    setDb((prev) => ({
-      ...prev,
-      roles: prev.roles.map((r) => {
-        if (r.slug !== roleSlug) return r;
-        const has = r.permissions.includes(permissionCode);
-        return {
-          ...r,
-          permissions: has
-            ? r.permissions.filter((p) => p !== permissionCode)
-            : [...r.permissions, permissionCode],
-        };
-      }),
-    }));
+    await recordAuditRemote(client, 'RBAC_PERMISSION_TOGGLED', 'roles', roleSlug, {
+      permissionCode,
+    });
+    await refreshAllData('rbac-toggled');
     return { ok: true };
   };
 
@@ -5372,76 +4263,54 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      const { error } = await client.from('site_settings').upsert(
-        {
-          id: 1,
-          institution_name: cleanSettings.institutionName,
-          short_name: cleanSettings.shortName,
-          slogan: cleanSettings.slogan,
-          hero_title: cleanSettings.heroTitle,
-          hero_subtitle: cleanSettings.heroSubtitle,
-          hero_banner_text: cleanSettings.heroBannerText,
-          about_text: cleanSettings.aboutText,
-          address: cleanSettings.address,
-          map_url: cleanSettings.mapUrl ?? '',
-          phone: cleanSettings.phone,
-          secondary_phone: cleanSettings.secondaryPhone ?? '',
-          email: cleanSettings.email,
-          default_currency: cleanSettings.defaultCurrency,
-          timezone: cleanSettings.timezone,
-          social_links: cleanSettings.socialLinks,
-          legal_mentions: cleanSettings.legalMentions,
-          privacy_policy: cleanSettings.privacyPolicy,
-          terms_of_service: cleanSettings.termsOfService,
-          certificate_signatory: cleanSettings.certificateSignatory,
-          auto_approve_enrollments: cleanSettings.autoApproveEnrollments,
-          require_mfa_for_admins: cleanSettings.requireMfaForAdmins,
-          newsletter_enabled: cleanSettings.newsletterEnabled,
-        },
-        { onConflict: 'id' }
-      );
-      if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
-      await recordAuditRemote(client, 'SITE_SETTINGS_UPDATED', 'site_settings', '1');
-      await refreshAllData('site-settings-saved');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      siteSettings: cleanSettings,
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    const { error } = await client.from('site_settings').upsert(
+      {
+        id: 1,
+        institution_name: cleanSettings.institutionName,
+        short_name: cleanSettings.shortName,
+        slogan: cleanSettings.slogan,
+        hero_title: cleanSettings.heroTitle,
+        hero_subtitle: cleanSettings.heroSubtitle,
+        hero_banner_text: cleanSettings.heroBannerText,
+        about_text: cleanSettings.aboutText,
+        address: cleanSettings.address,
+        map_url: cleanSettings.mapUrl ?? '',
+        phone: cleanSettings.phone,
+        secondary_phone: cleanSettings.secondaryPhone ?? '',
+        email: cleanSettings.email,
+        default_currency: cleanSettings.defaultCurrency,
+        timezone: cleanSettings.timezone,
+        social_links: cleanSettings.socialLinks,
+        legal_mentions: cleanSettings.legalMentions,
+        privacy_policy: cleanSettings.privacyPolicy,
+        terms_of_service: cleanSettings.termsOfService,
+        certificate_signatory: cleanSettings.certificateSignatory,
+        auto_approve_enrollments: cleanSettings.autoApproveEnrollments,
+        require_mfa_for_admins: cleanSettings.requireMfaForAdmins,
+        newsletter_enabled: cleanSettings.newsletterEnabled,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+    await recordAuditRemote(client, 'SITE_SETTINGS_UPDATED', 'site_settings', '1');
+    await refreshAllData('site-settings-saved');
     return { ok: true };
   };
 
   const purgeDemoData: CpaContextValue['purgeDemoData'] = async () => {
     const client = getSupabaseClient();
-    if (client) {
-      if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-      await Promise.all([
-        client.from('courses').delete().eq('is_demo', true),
-        client.from('students').delete().eq('is_demo', true),
-        client.from('testimonials').delete().eq('is_demo', true),
-        client.from('news').delete().eq('is_demo', true),
-      ]);
-      await recordAuditRemote(client, 'DEMO_DATA_PURGED', 'platform');
-      await refreshAllData('demo-purged');
-      return { ok: true };
-    }
-
-    setDb((prev) => ({
-      ...prev,
-      users: prev.users.filter((u) => !u.isDemo),
-      instructors: prev.instructors.filter((i) => !i.isDemo),
-      courses: prev.courses.filter((c) => !c.isDemo),
-      students: prev.students.filter((s) => !s.isDemo),
-      payments: prev.payments.filter((p) => !p.isDemo),
-      certificates: prev.certificates.filter((c) => !c.isDemo),
-      testimonials: prev.testimonials.filter((t) => !t.isDemo),
-      news: prev.news.filter((n) => !n.isDemo),
-      auditLogs: [makeAudit('DEMO_DATA_PURGED', 'platform'), ...prev.auditLogs],
-    }));
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
+    await Promise.all([
+      client.from('courses').delete().eq('is_demo', true),
+      client.from('students').delete().eq('is_demo', true),
+      client.from('testimonials').delete().eq('is_demo', true),
+      client.from('news').delete().eq('is_demo', true),
+    ]);
+    await recordAuditRemote(client, 'DEMO_DATA_PURGED', 'platform');
+    await refreshAllData('demo-purged');
     return { ok: true };
   };
 
@@ -5453,7 +4322,6 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         currentStudent,
         currentInstructor,
         sessionMfaVerified: session.mfaVerified,
-        hasSuperAdminAccount,
         supabaseConnected: isSupabaseConfigured,
         supabaseProjectRef,
         isInitialLoading,
@@ -5462,16 +4330,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         lastSyncError,
         realtimeConnected,
         pendingOfflineCount: offlineQueue.length,
-        legacyLocalSummary,
         isPasswordRecoveryMode,
         hasPerm,
         refreshAllData,
         runSupabaseDiagnostics,
-        migrateLegacyLocalDataToSupabase,
-        dismissLegacyLocalData,
         loginPublic,
         loginSuperAdmin,
-        bootstrapSuperAdmin,
         requestPasswordReset,
         completePasswordRecovery,
         logout,

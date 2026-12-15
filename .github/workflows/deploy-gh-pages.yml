@@ -1,4 +1,4 @@
-name: Déployer CPA Platform 8.0 sur GitHub Pages
+name: Déployer CPA Platform 10.0 sur GitHub Pages
 
 on:
   push:

@@ -115,17 +115,9 @@ export async function uploadAssetToBucket(params: {
 
   const supabase = getSupabaseClient();
   if (!isSupabaseConfigured || !supabase) {
-    // Repli local uniquement si Supabase n'est pas configuré en environnement de test
-    const localBlobUrl = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-      ? URL.createObjectURL(file)
-      : `/local-asset/${storagePath}`;
     return {
-      ok: true,
-      bucket,
-      storagePath,
-      publicUrl: localBlobUrl,
-      mimeType: file.type || 'application/octet-stream',
-      fileSizeBytes: file.size,
+      ok: false,
+      error: 'Supabase Storage indisponible : configuration VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY requise.',
     };
   }
 
@@ -192,7 +184,10 @@ export async function removeAssetFromBucket(params: {
 }): Promise<{ ok: boolean; error?: string }> {
   const supabase = getSupabaseClient();
   if (!isSupabaseConfigured || !supabase) {
-    return { ok: true };
+    return {
+      ok: false,
+      error: 'Supabase Storage indisponible : suppression impossible sans connexion centrale.',
+    };
   }
   const { error } = await supabase.storage.from(params.bucket).remove([params.storagePath]);
   if (error) {

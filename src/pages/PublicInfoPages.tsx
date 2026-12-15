@@ -264,7 +264,7 @@ export const AboutPage: React.FC = () => {
           <CpaOfficialCoordinates settings={db.siteSettings} />
         </div>
         <p className="pt-2 text-xs text-slate-500">
-          Architecture numérique CPA Platform 9.0 réalisée par ING. WORVENSKY-WADSON PIERRE.
+          Architecture numérique CPA Platform 10.0 réalisée par ING. WORVENSKY-WADSON PIERRE.
         </p>
       </div>
     </div>

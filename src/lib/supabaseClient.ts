@@ -67,7 +67,7 @@ export function parseSupabaseError(error: unknown, fallback = 'Erreur lors de la
   if (code === '42501' || msg.toLowerCase().includes('permission denied') || errObj.status === 401) {
     return {
       code: '42501',
-      userMessage: 'Accès refusé par Supabase (droits ou politique RLS manquants). Exécutez la migration SQL 005.',
+      userMessage: 'Accès refusé par Supabase (droits ou politique RLS manquants). Exécutez les migrations SQL 005 et 006.',
       technicalHint: msg,
       isPermissionOrSchemaError: true,
     };
@@ -83,7 +83,7 @@ export function parseSupabaseError(error: unknown, fallback = 'Erreur lors de la
   if (code === 'PGRST205' || msg.toLowerCase().includes('could not find the table')) {
     return {
       code: 'PGRST205',
-      userMessage: 'Une table requise est absente du schéma Supabase. Appliquez la migration SQL 005.',
+      userMessage: 'Une table requise est absente du schéma Supabase. Appliquez les migrations SQL 005 et 006.',
       technicalHint: msg,
       isPermissionOrSchemaError: true,
     };
@@ -114,9 +114,9 @@ export function parseSupabaseError(error: unknown, fallback = 'Erreur lors de la
 }
 
 /**
- * Hachage cryptographique SHA-256 côté navigateur (avec sel) pour le mode local sans Supabase
+ * Hachage cryptographique SHA-256 côté navigateur (audit ou empreinte d'intégrité)
  */
-export async function hashPasswordSecure(password: string, salt = 'cpa-aliane-v8'): Promise<string> {
+export async function hashPasswordSecure(password: string, salt = 'cpa-aliane-v10'): Promise<string> {
   const data = new TextEncoder().encode(`${salt}:${password}`);
   const digest = await crypto.subtle.digest('SHA-256', data);
   return Array.from(new Uint8Array(digest))

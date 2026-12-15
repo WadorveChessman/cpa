@@ -7,6 +7,7 @@ import {
   CalendarDays,
   ClipboardCheck,
   CreditCard,
+  Database,
   FileSpreadsheet,
   FileText,
   FolderTree,
@@ -51,6 +52,7 @@ type AdminSection =
   | 'rbac'
   | 'security'
   | 'audit'
+  | 'diagnostics'
   | 'settings';
 
 const SIDEBAR_ITEMS: {
@@ -75,6 +77,7 @@ const SIDEBAR_ITEMS: {
   { id: 'rbac', label: 'Rôles et permissions', icon: Shield },
   { id: 'security', label: 'Sécurité', icon: Lock },
   { id: 'audit', label: 'Journaux', icon: Activity },
+  { id: 'diagnostics', label: 'Diagnostic Supabase', icon: Database },
   { id: 'settings', label: 'Paramètres', icon: Settings },
 ];
 
@@ -290,7 +293,12 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
           </div>
 
           <div className="flex items-center gap-3 shrink-0 text-xs">
-            <div className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950">
+            <button
+              type="button"
+              onClick={() => setSection('diagnostics')}
+              title="Ouvrir le diagnostic Supabase & RLS"
+              className="hidden xl:flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 bg-slate-50 dark:bg-slate-950 hover:border-blue-500 transition-colors"
+            >
               <span
                 className={`inline-block w-2 h-2 rounded-full ${
                   syncStatus === 'error'
@@ -303,14 +311,14 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
                 }`}
               />
               <span className="font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                {supabaseConnected ? `Supabase ${supabaseProjectRef || ''}` : 'Mode local'}
+                {supabaseConnected ? `Supabase ${supabaseProjectRef || ''}` : 'Supabase non configuré'}
               </span>
               {lastSyncedAt && (
                 <span className="font-mono text-[10px] text-slate-400">
                   {new Date(lastSyncedAt).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
                 </span>
               )}
-            </div>
+            </button>
 
             <button
               type="button"
@@ -383,7 +391,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
             <span>Erreur de synchronisation Supabase : {lastSyncError}</span>
             <button
               type="button"
-              onClick={() => setSection('settings')}
+              onClick={() => setSection('diagnostics')}
               className="font-semibold underline"
             >
               Ouvrir le diagnostic
@@ -392,7 +400,9 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
         )}
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 overflow-y-auto">
-          {section === 'overview' && <SuperAdminOverview />}
+          {section === 'overview' && (
+            <SuperAdminOverview onOpenDiagnostics={() => setSection('diagnostics')} />
+          )}
           {[
             'courses',
             'sessions',
@@ -421,7 +431,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
               }
             />
           )}
-          {['notifications', 'content', 'users', 'rbac', 'security', 'audit', 'settings'].includes(section) && (
+          {['notifications', 'content', 'users', 'rbac', 'security', 'audit', 'diagnostics', 'settings'].includes(section) && (
             <SuperAdminSystem
               section={
                 section as
@@ -431,6 +441,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
                   | 'rbac'
                   | 'security'
                   | 'audit'
+                  | 'diagnostics'
                   | 'settings'
               }
             />

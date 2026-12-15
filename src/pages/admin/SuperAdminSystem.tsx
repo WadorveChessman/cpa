@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from 'react';
-import { Activity, Database, RefreshCw, ShieldAlert, Trash2, UploadCloud } from 'lucide-react';
+import { ShieldAlert, Trash2 } from 'lucide-react';
 import { useCpa } from '../../lib/cpaStore';
-import { APP_VERSION } from '../../lib/pwa';
-import { ALL_PERMISSIONS } from '../../lib/seedData';
-import type { AnnouncementItem, SiteSettings, SupabaseDiagnosticReport, UserRole } from '../../types/cpa';
+import { ALL_PERMISSIONS } from '../../lib/cpaConstants';
+import { SupabaseDiagnosticPanel } from '../../components/SupabaseDiagnosticPanel';
+import type { AnnouncementItem, SiteSettings, UserRole } from '../../types/cpa';
 
 export const SuperAdminSystem: React.FC<{
   section:
@@ -13,22 +13,13 @@ export const SuperAdminSystem: React.FC<{
     | 'rbac'
     | 'security'
     | 'audit'
+    | 'diagnostics'
     | 'settings';
 }> = ({ section }) => {
   const {
     db,
     supabaseConnected,
     supabaseProjectRef,
-    syncStatus,
-    lastSyncedAt,
-    lastSyncError,
-    realtimeConnected,
-    pendingOfflineCount,
-    legacyLocalSummary,
-    refreshAllData,
-    runSupabaseDiagnostics,
-    migrateLegacyLocalDataToSupabase,
-    dismissLegacyLocalData,
     sendAnnouncement,
     publishTargetedAnnouncement,
     replySupportMessage,
@@ -65,11 +56,8 @@ export const SuperAdminSystem: React.FC<{
   const [admEmail, setAdmEmail] = useState('');
   const [admPass, setAdmPass] = useState('');
 
-  // Paramètres & Diagnostic Supabase
+  // Paramètres généraux
   const [settingsDraft, setSettingsDraft] = useState<SiteSettings>(db.siteSettings);
-  const [diagReport, setDiagReport] = useState<SupabaseDiagnosticReport | null>(null);
-  const [diagLoading, setDiagLoading] = useState(false);
-  const [migratingLegacy, setMigratingLegacy] = useState(false);
 
   useEffect(() => {
     setSettingsDraft(db.siteSettings);
@@ -627,6 +615,21 @@ export const SuperAdminSystem: React.FC<{
         </div>
       )}
 
+      {/* DIAGNOSTIC CENTRAL SUPABASE */}
+      {section === 'diagnostics' && (
+        <div className="space-y-6 max-w-6xl">
+          <div>
+            <h1 className="font-display text-2xl font-bold">
+              Diagnostic Base Centrale, RLS &amp; Storage
+            </h1>
+            <p className="text-xs text-slate-500 mt-1">
+              Contrôle en temps réel de l’ensemble des 46 tables PostgreSQL, politiques de sécurité RLS, session authentifiée, 7 buckets Storage et flux Realtime.
+            </p>
+          </div>
+          <SupabaseDiagnosticPanel />
+        </div>
+      )}
+
       {/* PARAMÈTRES GÉNÉRAUX & DIAGNOSTIC SUPABASE */}
       {section === 'settings' && (
         <div className="space-y-6 max-w-4xl">
@@ -653,7 +656,7 @@ export const SuperAdminSystem: React.FC<{
                 </p>
               </div>
               <span className="font-mono text-xs text-slate-500">
-                Backend : {supabaseConnected ? `Supabase Connecté (${supabaseProjectRef})` : 'Base locale navigateur'}
+                Backend : {supabaseConnected ? `Supabase Connecté (${supabaseProjectRef})` : 'Supabase non configuré'}
               </span>
             </div>
 
@@ -710,181 +713,7 @@ export const SuperAdminSystem: React.FC<{
           </form>
 
           {/* Diagnostic & Synchronisation Supabase */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-lg font-bold flex items-center gap-2">
-                  <Database className="w-4 h-4 text-blue-600" />
-                  Diagnostic &amp; Synchronisation Supabase (Multi-appareils)
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  Vérifie que téléphone et ordinateur interrogent la même base centrale, l’état Realtime et les droits RLS sur chaque table.
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => refreshAllData('admin-settings-diagnostic')}
-                  disabled={syncStatus === 'syncing'}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
-                  Actualiser depuis Supabase
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    setDiagLoading(true);
-                    const report = await runSupabaseDiagnostics();
-                    setDiagReport(report);
-                    setDiagLoading(false);
-                  }}
-                  disabled={diagLoading}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-700 px-3.5 py-1.5 text-xs font-semibold text-white disabled:opacity-60"
-                >
-                  <Activity className="w-3.5 h-3.5" />
-                  {diagLoading ? 'Analyse en cours...' : 'Exécuter diagnostic Supabase'}
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
-                <p className="text-slate-500">Projet Supabase</p>
-                <p className="font-mono font-semibold mt-0.5">{supabaseProjectRef || 'Non configuré'}</p>
-              </div>
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
-                <p className="text-slate-500">Version App</p>
-                <p className="font-mono font-semibold mt-0.5">{APP_VERSION}</p>
-              </div>
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
-                <p className="text-slate-500">Realtime</p>
-                <p className={`font-semibold mt-0.5 ${realtimeConnected ? 'text-emerald-600' : 'text-amber-600'}`}>
-                  {realtimeConnected ? 'Connecté' : 'Veille / Polling'}
-                </p>
-              </div>
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
-                <p className="text-slate-500">État Sync</p>
-                <p className="font-mono font-semibold mt-0.5">{syncStatus}</p>
-              </div>
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
-                <p className="text-slate-500">Dernière synchro</p>
-                <p className="font-mono font-semibold mt-0.5">
-                  {lastSyncedAt ? new Date(lastSyncedAt).toLocaleTimeString('fr-FR') : '—'}
-                </p>
-              </div>
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3">
-                <p className="text-slate-500">File hors ligne</p>
-                <p className="font-mono font-semibold mt-0.5">{pendingOfflineCount}</p>
-              </div>
-            </div>
-
-            {lastSyncError && (
-              <div className="rounded-lg border border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 p-3 text-xs text-rose-800 dark:text-rose-200">
-                Dernière erreur de synchronisation : {lastSyncError}
-              </div>
-            )}
-
-            {diagReport && (
-              <div className="space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span>
-                    Contrôlé le <strong className="font-mono">{new Date(diagReport.checkedAt).toLocaleString('fr-FR')}</strong> ·
-                    Rôle : <strong className="font-mono">{diagReport.authenticatedRole}</strong>
-                  </span>
-                  <span className="font-mono">
-                    {diagReport.summary.okCount} OK / {diagReport.summary.errorCount} erreur(s)
-                  </span>
-                </div>
-
-                {(diagReport.summary.hasGrantError || diagReport.summary.hasRlsRecursion || diagReport.summary.hasMissingTables) && (
-                  <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-900 dark:text-amber-200">
-                    Action requise côté Supabase SQL Editor : exécutez les scripts additifs non destructifs{' '}
-                    <code className="font-mono font-semibold">supabase/migrations/005_centralize_sync_and_rls.sql</code>{' '}
-                    puis <code className="font-mono font-semibold">supabase/migrations/006_lms_platform_9_upgrade.sql</code>{' '}
-                    pour corriger les droits GRANT / RLS, activer les tables 9.0, les buckets Storage et Realtime.
-                  </div>
-                )}
-
-                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">
-                  <table className="w-full text-xs text-left">
-                    <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
-                        <th className="p-2.5">Table</th>
-                        <th className="p-2.5">Statut</th>
-                        <th className="p-2.5">Lignes</th>
-                        <th className="p-2.5">Détail</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {diagReport.tables.map((t) => (
-                        <tr key={t.table}>
-                          <td className="p-2.5 font-mono">{t.table}</td>
-                          <td className="p-2.5">
-                            <span className={`font-semibold ${t.ok ? 'text-emerald-600' : 'text-rose-600'}`}>
-                              {t.ok ? 'OK' : `ERREUR ${t.errorCode ?? t.statusCode ?? ''}`}
-                            </span>
-                          </td>
-                          <td className="p-2.5 font-mono tabular-nums">{t.rowCount ?? '—'}</td>
-                          <td className="p-2.5 text-slate-500">{t.errorMessage ?? t.label}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            {legacyLocalSummary && (
-              <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 p-4 space-y-3 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="font-display text-sm font-bold text-blue-950 dark:text-blue-200 flex items-center gap-1.5">
-                      <UploadCloud className="w-4 h-4" />
-                      Ancien cache navigateur détecté ({legacyLocalSummary.totalRecords} enregistrements)
-                    </h3>
-                    <p className="text-blue-800 dark:text-blue-300 mt-0.5">
-                      Formations : {legacyLocalSummary.coursesCount} · Catégories : {legacyLocalSummary.categoriesCount} ·
-                      Étudiants : {legacyLocalSummary.studentsCount} · Inscriptions : {legacyLocalSummary.enrollmentsCount} ·
-                      Paiements : {legacyLocalSummary.paymentsCount}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={migratingLegacy}
-                      onClick={async () => {
-                        setMigratingLegacy(true);
-                        const res = await migrateLegacyLocalDataToSupabase();
-                        setMigratingLegacy(false);
-                        setFeedback(
-                          res.ok
-                            ? {
-                                ok: true,
-                                text: `Migration terminée : ${res.data?.migratedCount ?? 0} élément(s) transféré(s) vers Supabase.`,
-                              }
-                            : { ok: false, text: res.error ?? 'Échec de la migration locale.' }
-                        );
-                      }}
-                      className="rounded-lg bg-blue-700 px-3 py-1.5 font-semibold text-white disabled:opacity-60"
-                    >
-                      {migratingLegacy ? 'Migration...' : 'Migrer vers Supabase'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        dismissLegacyLocalData();
-                        setFeedback({ ok: true, text: 'Ancien cache navigateur supprimé.' });
-                      }}
-                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 font-medium"
-                    >
-                      Supprimer le cache local
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
+          <SupabaseDiagnosticPanel />
         </div>
       )}
     </div>

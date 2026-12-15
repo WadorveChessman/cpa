@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useCpa } from '../lib/cpaStore';
 import { formatMoney, getEffectiveCoursePrice } from '../lib/domainRules';
-import { HERO_IMAGE_URL } from '../lib/seedData';
+import { HERO_IMAGE_URL } from '../lib/cpaConstants';
 import { resolveAppAssetUrl } from '../lib/pwa';
 import { SafeCourseImage } from '../components/DesignSystem';
 

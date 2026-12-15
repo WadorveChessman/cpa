@@ -55,7 +55,7 @@ import type {
   VideoProvider,
   NewsletterSubscriber,
 } from '../types/cpa';
-import { ALL_PERMISSIONS } from './seedData';
+import { ALL_PERMISSIONS } from './cpaConstants';
 
 export const OFFICIAL_CPA_ADDRESS = 'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti';
 export const OFFICIAL_CPA_PHONE_1 = '+509 3355 1309';

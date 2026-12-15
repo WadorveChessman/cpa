@@ -6,6 +6,8 @@ import {
   canStudentAccessCourse,
   canUnlockModule,
   checkCertificateEligibility,
+  classifySupabaseDiagnosticSummary,
+  classifyTableRlsStatus,
   computeCourseProgress,
   computeFinancialSummary,
   computeStudentAttendanceRate,
@@ -51,6 +53,7 @@ import type {
   Scholarship,
   Student,
   StudentAttendance,
+  TableDiagnosticResult,
 } from '../types/cpa';
 
 const sampleCourse: Course = {
@@ -487,12 +490,12 @@ test('canAccessSuperAdmin strictly enforces super_admin role and active status',
   );
 });
 
-test('seed state contains official CPA coordinates and zero demo login accounts or hardcoded admins', async () => {
-  const { createInitialCpaState } = await import('./seedData');
-  const initial = createInitialCpaState();
+test('initial empty state contains official CPA coordinates and zero demo accounts, courses, or hardcoded admins', () => {
+  const initial = createEmptyCpaState();
 
   assert.equal(initial.users.length, 0);
   assert.equal(initial.students.length, 0);
+  assert.equal(initial.courses.length, 0);
   assert.equal(initial.siteSettings.address, 'Rue Benito Sylvain, Chalet, Port-de-Paix, Haïti');
   assert.equal(initial.siteSettings.phone, '+509 3355 1309');
   assert.equal(initial.siteSettings.secondaryPhone, '+509 4035 5128');
@@ -843,5 +846,70 @@ test('gradeExamSubmission handles short_answer auto-grading and practical/case_s
   assert.equal(graded.requiresManualReview, true);
 });
 
+test('classifyTableRlsStatus classifies accessible, blocked, recursion, missing, network, and unconfigured states', () => {
+  assert.equal(classifyTableRlsStatus({ ok: false, isConfigured: false }), 'not_configured');
+  assert.equal(classifyTableRlsStatus({ ok: true, statusCode: 200 }), 'accessible');
+  assert.equal(
+    classifyTableRlsStatus({ ok: false, errorCode: '42P17', errorMessage: 'infinite recursion detected' }),
+    'rls_recursion'
+  );
+  assert.equal(
+    classifyTableRlsStatus({ ok: false, errorCode: 'PGRST205', errorMessage: 'Could not find the table' }),
+    'missing_table'
+  );
+  assert.equal(
+    classifyTableRlsStatus({ ok: false, statusCode: 403, errorCode: '42501', errorMessage: 'permission denied' }),
+    'rls_blocked'
+  );
+  assert.equal(
+    classifyTableRlsStatus({ ok: false, errorCode: 'NETWORK', errorMessage: 'Failed to fetch' }),
+    'network_error'
+  );
+});
 
+test('classifySupabaseDiagnosticSummary computes healthy, degraded, critical, and unconfigured overall health accurately', () => {
+  const baseTable = (table: string, ok: boolean, rlsState: TableDiagnosticResult['rlsState']): TableDiagnosticResult => ({
+    table,
+    label: table,
+    category: 'Catalogue & LMS',
+    ok,
+    rlsState,
+  });
 
+  const unconfigured = classifySupabaseDiagnosticSummary({
+    isConfigured: false,
+    databaseReachable: false,
+    tables: [baseTable('courses', false, 'not_configured')],
+    storageOk: false,
+  });
+  assert.equal(unconfigured.overallHealth, 'unconfigured');
+
+  const healthy = classifySupabaseDiagnosticSummary({
+    isConfigured: true,
+    databaseReachable: true,
+    tables: [baseTable('courses', true, 'accessible'), baseTable('profiles', true, 'accessible')],
+    storageOk: true,
+  });
+  assert.equal(healthy.overallHealth, 'healthy');
+  assert.equal(healthy.okCount, 2);
+  assert.equal(healthy.errorCount, 0);
+
+  const degraded = classifySupabaseDiagnosticSummary({
+    isConfigured: true,
+    databaseReachable: true,
+    tables: [baseTable('courses', true, 'accessible'), baseTable('audit_logs', false, 'rls_blocked')],
+    storageOk: true,
+  });
+  assert.equal(degraded.overallHealth, 'degraded');
+  assert.equal(degraded.rlsBlockedCount, 1);
+  assert.equal(degraded.hasGrantError, true);
+
+  const critical = classifySupabaseDiagnosticSummary({
+    isConfigured: true,
+    databaseReachable: true,
+    tables: [baseTable('courses', true, 'accessible'), baseTable('profiles', false, 'rls_recursion')],
+    storageOk: true,
+  });
+  assert.equal(critical.overallHealth, 'critical');
+  assert.equal(critical.hasRlsRecursion, true);
+});

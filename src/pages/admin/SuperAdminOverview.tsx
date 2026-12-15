@@ -8,8 +8,11 @@ import {
   formatMoney,
 } from '../../lib/domainRules';
 import type { CourseModalityCode } from '../../types/cpa';
+import { SupabaseDiagnosticPanel } from '../../components/SupabaseDiagnosticPanel';
 
-export const SuperAdminOverview: React.FC = () => {
+export const SuperAdminOverview: React.FC<{ onOpenDiagnostics?: () => void }> = ({
+  onOpenDiagnostics,
+}) => {
   const { db } = useCpa();
   const [period, setPeriod] = useState<AnalyticsPeriod>('all');
   const [customStart, setCustomStart] = useState('');
@@ -259,6 +262,9 @@ export const SuperAdminOverview: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Diagnostic Supabase & RLS en 1 clic */}
+      <SupabaseDiagnosticPanel compact onOpenFullDiagnostics={onOpenDiagnostics} />
 
       {/* 16 Indicateurs KPI réels */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">

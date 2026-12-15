@@ -766,38 +766,67 @@ export interface PendingOfflineAction {
   clientUpdatedAt: string;
 }
 
+export type DiagnosticTableCategory =
+  | 'Sécurité & Auth'
+  | 'Catalogue & LMS'
+  | 'Finances & Certificats'
+  | 'Contenu & Audit';
+
+export type DiagnosticRlsState =
+  | 'accessible'
+  | 'rls_blocked'
+  | 'rls_recursion'
+  | 'missing_table'
+  | 'network_error'
+  | 'not_configured';
+
 export interface TableDiagnosticResult {
   table: string;
   label: string;
+  category: DiagnosticTableCategory;
   ok: boolean;
+  rlsState: DiagnosticRlsState;
   statusCode?: number;
   errorCode?: string;
   errorMessage?: string;
   rowCount?: number;
+  latencyMs?: number;
+}
+
+export interface StorageDiagnosticResult {
+  checked: boolean;
+  ok: boolean;
+  expectedBuckets: string[];
+  accessibleBuckets: string[];
+  missingOrInaccessibleBuckets: string[];
+  listingRestrictedByPolicy?: boolean;
+  errorMessage?: string;
 }
 
 export interface SupabaseDiagnosticReport {
   checkedAt: string;
+  isConfigured: boolean;
   projectRef: string;
   supabaseUrlHost: string;
+  databaseReachable: boolean;
+  authSessionActive: boolean;
+  authUserId?: string;
+  authEmail?: string;
   authenticatedRole: string;
+  verifiedProfileFound: boolean;
+  verifiedProfileRole?: UserRole | null;
+  superAdminCount?: number | null;
   realtimeConnected: boolean;
+  storage: StorageDiagnosticResult;
   tables: TableDiagnosticResult[];
   summary: {
+    totalTables: number;
     okCount: number;
     errorCount: number;
+    rlsBlockedCount: number;
     hasRlsRecursion: boolean;
     hasGrantError: boolean;
     hasMissingTables: boolean;
+    overallHealth: 'healthy' | 'degraded' | 'critical' | 'unconfigured';
   };
 }
-
-export interface LegacyLocalSummary {
-  coursesCount: number;
-  studentsCount: number;
-  enrollmentsCount: number;
-  paymentsCount: number;
-  categoriesCount: number;
-  totalRecords: number;
-}
-

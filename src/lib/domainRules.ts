@@ -960,3 +960,60 @@ export function canAccessSuperAdmin(
   return true;
 }
 
+export function classifyTableRlsStatus(params: {
+  ok: boolean;
+  statusCode?: number;
+  errorCode?: string;
+  errorMessage?: string;
+  isConfigured?: boolean;
+}): import('../types/cpa').DiagnosticRlsState {
+  if (params.isConfigured === false) return 'not_configured';
+  if (params.ok) return 'accessible';
+  const code = String(params.errorCode ?? params.statusCode ?? '');
+  const msg = (params.errorMessage ?? '').toLowerCase();
+
+  if (code === '42P17' || msg.includes('infinite recursion')) return 'rls_recursion';
+  if (code === 'PGRST205' || code === '42P01' || msg.includes('could not find the table')) return 'missing_table';
+  if (code === '42501' || code === '401' || code === '403' || msg.includes('permission denied') || msg.includes('row-level security')) {
+    return 'rls_blocked';
+  }
+  if (code === 'NETWORK' || msg.includes('failed to fetch') || msg.includes('networkerror')) {
+    return 'network_error';
+  }
+  return 'rls_blocked';
+}
+
+export function classifySupabaseDiagnosticSummary(params: {
+  isConfigured: boolean;
+  databaseReachable: boolean;
+  tables: import('../types/cpa').TableDiagnosticResult[];
+  storageOk: boolean;
+}): import('../types/cpa').SupabaseDiagnosticReport['summary'] {
+  const totalTables = params.tables.length;
+  const okCount = params.tables.filter((t) => t.ok).length;
+  const errorCount = totalTables - okCount;
+  const rlsBlockedCount = params.tables.filter((t) => t.rlsState === 'rls_blocked').length;
+  const hasRlsRecursion = params.tables.some((t) => t.rlsState === 'rls_recursion');
+  const hasGrantError = rlsBlockedCount > 0;
+  const hasMissingTables = params.tables.some((t) => t.rlsState === 'missing_table');
+
+  let overallHealth: 'healthy' | 'degraded' | 'critical' | 'unconfigured' = 'healthy';
+  if (!params.isConfigured) {
+    overallHealth = 'unconfigured';
+  } else if (!params.databaseReachable || hasRlsRecursion || hasMissingTables || okCount === 0) {
+    overallHealth = 'critical';
+  } else if (errorCount > 0 || !params.storageOk) {
+    overallHealth = 'degraded';
+  }
+
+  return {
+    totalTables,
+    okCount,
+    errorCount,
+    rlsBlockedCount,
+    hasRlsRecursion,
+    hasGrantError,
+    hasMissingTables,
+    overallHealth,
+  };
+}
