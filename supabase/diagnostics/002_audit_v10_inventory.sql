@@ -5,27 +5,30 @@
 -- Exécuter ce script dans Supabase SQL Editor AVANT la migration 007.
 -- ============================================================================
 
--- 1. Vérification stricte du Super Administrateur actif (Auth + Profiles)
+-- 1. Vérification stricte de tous les comptes (auth.users + public.profiles, y compris sans profil)
 SELECT
-  p.id,
-  p.email,
+  COALESCE(p.id, u.id) AS user_id,
+  COALESCE(p.email, u.email) AS email,
+  (u.id IS NOT NULL) AS exists_in_auth_users,
+  (p.id IS NOT NULL) AS exists_in_public_profiles,
   p.first_name,
   p.last_name,
   p.role_slug,
   p.is_active,
   u.email_confirmed_at,
   u.last_sign_in_at,
-  p.created_at
-FROM public.profiles p
-LEFT JOIN auth.users u ON u.id = p.id
+  COALESCE(p.created_at, u.created_at) AS created_at
+FROM auth.users u
+FULL OUTER JOIN public.profiles p ON p.id = u.id
 ORDER BY
-  CASE p.role_slug
+  CASE COALESCE(p.role_slug, 'no_profile')
     WHEN 'super_admin' THEN 1
     WHEN 'admin' THEN 2
     WHEN 'instructor' THEN 3
-    ELSE 4
+    WHEN 'student' THEN 4
+    ELSE 5
   END,
-  p.created_at ASC;
+  COALESCE(p.created_at, u.created_at) ASC;
 
 -- 2. Résumé de sécurité Super Admin (doit afficher active_super_admins = 1)
 SELECT

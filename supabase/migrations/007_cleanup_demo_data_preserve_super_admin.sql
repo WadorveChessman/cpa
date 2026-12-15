@@ -30,7 +30,7 @@ BEGIN
 
   IF v_sa_count <> 1 THEN
     RAISE EXCEPTION
-      'ABANDON SÉCURITAIRE : exactement 1 Super Admin actif (auth.users + public.profiles) est requis avant purge. Trouvé : %. Aucune modification appliquée.',
+      'ABANDON SÉCURITAIRE : exactement 1 Super Admin actif (auth.users + public.profiles) est requis avant purge. Trouvé : %. Aucune modification appliquée. Exécutez supabase/diagnostics/002_audit_v10_inventory.sql puis supabase/diagnostics/003_link_super_admin.sql avant de relancer.',
       v_sa_count;
   END IF;
 
