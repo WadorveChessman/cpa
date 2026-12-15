@@ -21,12 +21,12 @@
 
 DO $$
 DECLARE
-  v_target_email TEXT := LOWER(TRIM('REMPLACER_PAR_VOTRE_EMAIL@EXEMPLE.COM'));
+  v_target_email TEXT := LOWER(TRIM('worvenskypierre40@gmail.com'));
   v_first_name TEXT := 'Super';
   v_last_name TEXT := 'Admin CPA';
   v_auth_user_id UUID;
 BEGIN
-  IF v_target_email = '' OR v_target_email = 'remplacer_par_votre_email@exemple.com' THEN
+  IF v_target_email = '' OR v_target_email = 'worvenskypierre40@gmail.com' THEN
     RAISE EXCEPTION
       'ACTION REQUISE : remplacez REMPLACER_PAR_VOTRE_EMAIL@EXEMPLE.COM par l''e-mail réel de votre compte Super Admin créé dans Supabase Auth.';
   END IF;
