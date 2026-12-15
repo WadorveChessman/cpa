@@ -1,5 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
+const DEFAULT_PUBLIC_SUPABASE_URL = 'https://pzohxtbcrgfrdrvdgujr.supabase.co';
+const DEFAULT_PUBLIC_SUPABASE_KEY = 'sb_publishable_amXGH-AE4ZrKI_GzRmfhig_0zsratQk';
+
 const cleanEnvValue = (val?: string): string | undefined => {
   if (!val) return undefined;
   const trimmed = val.trim().replace(/^["']+|["']+$/g, '').trim();
@@ -7,8 +10,8 @@ const cleanEnvValue = (val?: string): string | undefined => {
 };
 
 const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
-const supabaseUrl = cleanEnvValue(metaEnv?.VITE_SUPABASE_URL);
-const supabaseAnonKey = cleanEnvValue(metaEnv?.VITE_SUPABASE_ANON_KEY);
+const supabaseUrl = cleanEnvValue(metaEnv?.VITE_SUPABASE_URL) || DEFAULT_PUBLIC_SUPABASE_URL;
+const supabaseAnonKey = cleanEnvValue(metaEnv?.VITE_SUPABASE_ANON_KEY) || DEFAULT_PUBLIC_SUPABASE_KEY;
 
 export const isSupabaseConfigured = Boolean(
   supabaseUrl && supabaseAnonKey && /^https?:\/\//i.test(supabaseUrl)
@@ -50,6 +53,19 @@ export function getSupabaseClient(): SupabaseClient | null {
     });
   }
   return clientInstance;
+}
+
+export function createEphemeralSupabaseClient(): SupabaseClient | null {
+  if (!isSupabaseConfigured || !supabaseUrl || !supabaseAnonKey) {
+    return null;
+  }
+  return createClient(supabaseUrl, supabaseAnonKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false,
+      detectSessionInUrl: false,
+    },
+  });
 }
 
 export interface ParsedSupabaseError {

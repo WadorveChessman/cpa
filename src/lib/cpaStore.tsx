@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import type {
   AnnouncementItem,
   AttendanceStatus,
@@ -79,6 +79,7 @@ import {
   LEGACY_LOCAL_KEYS_TO_PURGE,
 } from './cpaConstants';
 import {
+  createEphemeralSupabaseClient,
   getSupabaseClient,
   isSupabaseConfigured,
   parseSupabaseError,
@@ -418,16 +419,7 @@ function getRecoveryRedirectUrl(): string {
 }
 
 function createEphemeralAuthClient(): SupabaseClient | null {
-  const url = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
-  const key = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
-  if (!url || !key) return null;
-  return createClient(url, key, {
-    auth: {
-      persistSession: false,
-      autoRefreshToken: false,
-      detectSessionInUrl: false,
-    },
-  });
+  return createEphemeralSupabaseClient();
 }
 
 function loadOfflineQueue(): PendingOfflineAction[] {

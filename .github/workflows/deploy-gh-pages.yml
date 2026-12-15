@@ -46,7 +46,7 @@ jobs:
           REPO_OWNER: ${{ github.repository_owner }}
         run: |
           if [ -z "$VITE_SUPABASE_URL" ] || [ -z "$VITE_SUPABASE_ANON_KEY" ]; then
-            echo "::warning::VITE_SUPABASE_URL ou VITE_SUPABASE_ANON_KEY est vide dans GitHub Actions (Settings -> Secrets and variables -> Actions). La page /super-admin affichera 'Configuration Supabase requise'."
+            echo "::notice::VITE_SUPABASE_URL ou VITE_SUPABASE_ANON_KEY absent des Secrets/Variables GitHub Actions : la configuration publique intégrée de CPA (pzohxtbcrgfrdrvdgujr) sera utilisée."
           fi
           case "$CUSTOM_BASE_PATH" in
             http://*|https://*)
