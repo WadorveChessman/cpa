@@ -24,6 +24,11 @@ import type {
   StudentAttendance,
   UserRole,
 } from '../types/cpa';
+import {
+  CPA_PASSING_SCORE_PERCENT,
+  evaluatePercentageStrict,
+  getEffectivePassingScore,
+} from './pedagogicalEngine';
 
 export const COURSE_STATUS_LABELS: Record<CourseStatus, string> = {
   published: 'Publiée',
@@ -481,7 +486,7 @@ export function evaluateVideoWatchProgress(params: {
 }
 
 /**
- * Vérifie si un chapitre est débloqué selon son éventuel prérequis.
+ * Vérifie si un chapitre est débloqué selon l'ordre séquentiel, les prérequis et l'examen de chapitre (>= 75%).
  */
 export function canUnlockModule(params: {
   module: CourseModule;
@@ -489,27 +494,114 @@ export function canUnlockModule(params: {
   allLessons: Lesson[];
   progressRecords: LessonProgress[];
   studentId: string;
+  exams?: Exam[];
+  attempts?: ExamAttempt[];
+  certificates?: Certificate[];
 }): { unlocked: boolean; reason?: string } {
-  const { module, allModules, allLessons, progressRecords, studentId } = params;
-  if (!module.prerequisiteModuleId) return { unlocked: true };
-  const prereq = allModules.find((m) => m.id === module.prerequisiteModuleId);
-  if (!prereq) return { unlocked: true };
+  const {
+    module,
+    allModules,
+    allLessons,
+    progressRecords,
+    studentId,
+    exams = [],
+    attempts = [],
+    certificates = [],
+  } = params;
 
-  const prereqLessons = allLessons.filter((l) => l.moduleId === prereq.id && l.isPublished);
-  if (prereqLessons.length === 0) return { unlocked: true };
+  const hasValidCert = certificates.some(
+    (c) => c.studentId === studentId && c.courseId === module.courseId && c.status === 'valid'
+  );
+  if (hasValidCert) return { unlocked: true };
 
   const completedSet = new Set(
     progressRecords
       .filter((p) => p.studentId === studentId && p.isCompleted)
       .map((p) => p.lessonId)
   );
-  const allDone = prereqLessons.every((l) => completedSet.has(l.id));
-  if (!allDone) {
-    return {
-      unlocked: false,
-      reason: `Terminez d’abord le chapitre prérequis : « ${prereq.title} ».`,
-    };
+
+  const orderedModules = [...allModules]
+    .filter((m) => m.courseId === module.courseId && m.isPublished)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
+
+  const targetIndex = orderedModules.findIndex((m) => m.id === module.id);
+
+  // Compatibilité non-destructive : si l'étudiant a déjà une progression enregistrée dans ce chapitre ou après
+  const hasProgressAtOrAfterTarget =
+    targetIndex >= 0 &&
+    orderedModules.slice(targetIndex).some((m) =>
+      allLessons.some(
+        (l) =>
+          l.moduleId === m.id &&
+          progressRecords.some(
+            (p) =>
+              p.studentId === studentId &&
+              p.lessonId === l.id &&
+              (p.isCompleted || p.timeSpentMinutes > 0 || p.lastPositionSeconds > 0)
+          )
+      )
+    );
+
+  const checkPrereqModuleValidated = (prereq: CourseModule): { ok: boolean; reason?: string } => {
+    const prereqLessons = allLessons.filter((l) => l.moduleId === prereq.id && l.isPublished);
+    const allDone = prereqLessons.length === 0 || prereqLessons.every((l) => completedSet.has(l.id));
+    if (!allDone) {
+      return {
+        ok: false,
+        reason: `Terminez d’abord le chapitre prérequis : « ${prereq.title} ».`,
+      };
+    }
+    const chapterExam = exams.find((e) => e.moduleId === prereq.id && e.isPublished);
+    if (chapterExam) {
+      const threshold = getEffectivePassingScore(chapterExam);
+      const passedExam = attempts.some(
+        (a) =>
+          a.examId === chapterExam.id &&
+          a.studentId === studentId &&
+          a.status === 'graded' &&
+          a.passed &&
+          a.percentage >= threshold
+      );
+      if (!passedExam) {
+        return {
+          ok: false,
+          reason: `Réussissez l’examen du chapitre « ${prereq.title} » (minimum ${threshold}%) pour débloquer la suite.`,
+        };
+      }
+    }
+    return { ok: true };
+  };
+
+  if (module.prerequisiteModuleId) {
+    const prereq = allModules.find((m) => m.id === module.prerequisiteModuleId);
+    if (prereq && !hasProgressAtOrAfterTarget) {
+      const check = checkPrereqModuleValidated(prereq);
+      if (!check.ok) return { unlocked: false, reason: check.reason };
+    }
   }
+
+  // Verrouillage séquentiel automatique dès qu'un module précédent existe
+  if (targetIndex > 0 && !hasProgressAtOrAfterTarget) {
+    for (let i = 0; i < targetIndex; i += 1) {
+      const prev = orderedModules[i];
+      const prevLessons = allLessons.filter((l) => l.moduleId === prev.id && l.isPublished);
+      const prevExam = exams.find((e) => e.moduleId === prev.id && e.isPublished);
+      // Si des examens de chapitre sont configurés dans le cours, on applique la règle stricte leçons + examen >= 75%
+      const courseHasAnyChapterExam = exams.some(
+        (e) => e.courseId === module.courseId && e.isPublished && Boolean(e.moduleId)
+      );
+      if (prevExam || courseHasAnyChapterExam) {
+        const check = checkPrereqModuleValidated(prev);
+        if (!check.ok) return { unlocked: false, reason: check.reason };
+      } else if (prevLessons.length > 0 && !prevLessons.every((l) => completedSet.has(l.id))) {
+        return {
+          unlocked: false,
+          reason: `Complétez d’abord le chapitre « ${prev.title} ».`,
+        };
+      }
+    }
+  }
+
   return { unlocked: true };
 }
 
@@ -532,7 +624,8 @@ export function computeStudentAttendanceRate(records: StudentAttendance[]): {
 }
 
 /**
- * Calcule la progression pédagogique complète d'un étudiant sur une formation
+ * Calcule la progression pédagogique complète d'un étudiant sur une formation.
+ * Lorsque des examens de chapitre existent, la progression est fondée sur les chapitres validés (>= 75%).
  */
 export function computeCourseProgress(params: {
   courseId: string;
@@ -547,13 +640,17 @@ export function computeCourseProgress(params: {
   completedLessons: number;
   totalModules: number;
   completedModules: number;
+  validatedModules: number;
+  chapterPercentage: number;
   percentage: number;
   totalMinutesSpent: number;
   averageExamScore: number | null;
   passedAllPublishedExams: boolean;
 } {
   const { courseId, studentId, modules, lessons, progressRecords, exams, attempts } = params;
-  const courseModules = modules.filter((m) => m.courseId === courseId && m.isPublished);
+  const courseModules = modules
+    .filter((m) => m.courseId === courseId && m.isPublished)
+    .sort((a, b) => a.sortOrder - b.sortOrder);
   const courseLessons = lessons.filter((l) => l.courseId === courseId && l.isPublished);
   const completedSet = new Set(
     progressRecords
@@ -564,23 +661,47 @@ export function computeCourseProgress(params: {
   const completedLessons = courseLessons.filter((l) => completedSet.has(l.id)).length;
   const totalLessons = courseLessons.length;
 
-  let completedModules = 0;
-  for (const mod of courseModules) {
-    const modLessons = courseLessons.filter((l) => l.moduleId === mod.id);
-    if (modLessons.length > 0 && modLessons.every((l) => completedSet.has(l.id))) {
-      completedModules += 1;
-    }
-  }
-
-  const percentage = totalLessons === 0 ? 0 : Math.round((completedLessons / totalLessons) * 100);
-  const totalMinutesSpent = progressRecords
-    .filter((p) => p.courseId === courseId && p.studentId === studentId)
-    .reduce((acc, p) => acc + (p.timeSpentMinutes || 0), 0);
-
   const courseExams = exams.filter((e) => e.courseId === courseId && e.isPublished);
   const studentAttempts = attempts.filter(
     (a) => a.courseId === courseId && a.studentId === studentId && a.status === 'graded'
   );
+
+  let completedModules = 0;
+  let validatedModules = 0;
+
+  for (const mod of courseModules) {
+    const modLessons = courseLessons.filter((l) => l.moduleId === mod.id);
+    const lessonsDone = modLessons.length > 0 && modLessons.every((l) => completedSet.has(l.id));
+    if (lessonsDone) {
+      completedModules += 1;
+    }
+    const chapterExam = courseExams.find((e) => e.moduleId === mod.id);
+    if (chapterExam) {
+      const threshold = getEffectivePassingScore(chapterExam);
+      const passedChapterExam = studentAttempts.some(
+        (a) => a.examId === chapterExam.id && a.passed && a.percentage >= threshold
+      );
+      if (passedChapterExam) {
+        validatedModules += 1;
+      }
+    } else if (lessonsDone) {
+      validatedModules += 1;
+    }
+  }
+
+  const chapterPercentage =
+    courseModules.length === 0 ? 0 : Math.round((validatedModules / courseModules.length) * 100);
+  const hasChapterExams = courseExams.some((e) => Boolean(e.moduleId));
+  const percentage =
+    hasChapterExams && courseModules.length > 0
+      ? chapterPercentage
+      : totalLessons === 0
+        ? 0
+        : Math.round((completedLessons / totalLessons) * 100);
+
+  const totalMinutesSpent = progressRecords
+    .filter((p) => p.courseId === courseId && p.studentId === studentId)
+    .reduce((acc, p) => acc + (p.timeSpentMinutes || 0), 0);
 
   let averageExamScore: number | null = null;
   if (studentAttempts.length > 0) {
@@ -590,20 +711,25 @@ export function computeCourseProgress(params: {
       if (att.percentage > prev) bestByExam.set(att.examId, att.percentage);
     }
     const vals = Array.from(bestByExam.values());
-    averageExamScore = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+    averageExamScore = Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
   }
 
   const passedAllPublishedExams =
     courseExams.length === 0 ||
-    courseExams.every((exam) =>
-      studentAttempts.some((a) => a.examId === exam.id && a.passed)
-    );
+    courseExams.every((exam) => {
+      const threshold = getEffectivePassingScore(exam);
+      return studentAttempts.some(
+        (a) => a.examId === exam.id && a.passed && a.percentage >= threshold
+      );
+    });
 
   return {
     totalLessons,
     completedLessons,
     totalModules: courseModules.length,
     completedModules,
+    validatedModules,
+    chapterPercentage,
     percentage,
     totalMinutesSpent,
     averageExamScore,
@@ -702,8 +828,13 @@ export function gradeExamSubmission(
     });
   }
 
-  const percentage = scoreMax === 0 ? 0 : Math.round((scoreObtained / scoreMax) * 100);
-  const passed = !requiresManualReview && percentage >= exam.passingScore;
+  const threshold = Math.max(CPA_PASSING_SCORE_PERCENT, getEffectivePassingScore(exam));
+  const { percentage, passed: meetsThreshold } = evaluatePercentageStrict(
+    scoreObtained,
+    scoreMax,
+    threshold
+  );
+  const passed = !requiresManualReview && meetsThreshold;
 
   return {
     answers,

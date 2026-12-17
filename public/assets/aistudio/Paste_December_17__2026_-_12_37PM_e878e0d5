@@ -1,0 +1,1011 @@
+# PROMPT ULTRA PRO — MISE EN PLACE D'UN SYSTÈME INTELLIGENT DE PROGRESSION, D'EXAMENS AUTOMATIQUES, DE CONTRÔLE PÉDAGOGIQUE ET DE CERTIFICATION
+## PLATEFORME ÉDUCATIVE DU CENTRE PROFESSIONNEL ALIANE (CPA)
+
+### MISSION GÉNÉRALE
+
+Tu dois intervenir directement dans le projet existant de la plateforme éducative du **Centre Professionnel Aliane (CPA)** afin d'y intégrer un système professionnel, automatisé, sécurisé et rigoureux de gestion de la progression des étudiants, d'évaluations par chapitre, d'examen final et de délivrance de certificats.
+
+Je veux transformer le fonctionnement pédagogique de la plateforme pour que chaque étudiant suive obligatoirement les chapitres dans l'ordre, passe un examen après chaque chapitre et obtienne une note minimale de **75 % pour accéder au chapitre suivant**.
+
+À la fin de tous les chapitres, l'étudiant devra passer un examen final général portant sur l'ensemble de la formation. Il devra également obtenir au minimum **75 % pour être déclaré admis et recevoir son certificat de réussite**.
+
+Je veux également un véritable tableau de bord de supervision dans l'espace SUPERADMIN, avec un contrôle détaillé des étudiants, de leurs résultats, de leur progression, de leur activité et de leur temps de lecture.
+
+Dans l'espace étudiant, chaque apprenant doit pouvoir consulter clairement ses résultats, ses examens, ses statistiques, ses chapitres validés et son avancement vers l'obtention du certificat.
+
+---
+
+# 1. RÈGLE ABSOLUE : PRÉSERVER INTÉGRALEMENT LE PROJET EXISTANT
+
+**ATTENTION : CETTE EXIGENCE EST NON NÉGOCIABLE.**
+
+Je ne demande pas une reconstruction de la plateforme. Je demande uniquement l'ajout de nouvelles fonctionnalités au système existant.
+
+Avant toute intervention :
+
+1. Examiner intégralement le projet actuel.
+2. Comprendre son architecture et son fonctionnement.
+3. Identifier les espaces SUPERADMIN, ADMIN, enseignants et étudiants déjà existants.
+4. Examiner les mécanismes actuels d'authentification et d'autorisation.
+5. Identifier les tables, colonnes, relations et données déjà utilisées pour les étudiants, les formations, les cours, les chapitres et les inscriptions.
+6. Identifier les fonctions existantes de gestion des contenus et des évaluations.
+7. Repérer les composants réutilisables afin d'éviter de créer des fonctionnalités en double.
+
+### Interdictions absolues
+
+- Ne pas supprimer de fichiers existants.
+- Ne pas reconstruire l'application.
+- Ne pas remplacer l'architecture actuelle.
+- Ne pas modifier inutilement les fichiers principaux.
+- Ne pas changer le système d'authentification existant.
+- Ne pas modifier les rôles et permissions existants sans nécessité.
+- Ne pas supprimer ou réinitialiser les comptes étudiants.
+- Ne pas supprimer les étudiants déjà inscrits.
+- Ne pas supprimer les cours, formations, chapitres ou leçons existants.
+- Ne pas supprimer les notes, historiques ou inscriptions existantes.
+- Ne pas réinitialiser les données Supabase.
+- Ne pas modifier les identifiants des enregistrements.
+- Ne pas changer les politiques de sécurité existantes sans justification.
+- Ne pas modifier la structure de la base de données.
+- Ne pas créer de nouvelles tables ou colonnes sans autorisation explicite.
+
+**PRINCIPE TECHNIQUE :** réutiliser exclusivement les structures, champs, relations, fonctions et mécanismes déjà disponibles dans le projet.
+
+Si une fonctionnalité ne peut pas être réalisée correctement avec la structure actuelle, ne crée pas une nouvelle structure de données de ta propre initiative. Identifie précisément la limitation, explique-la et propose une solution compatible à faire approuver avant toute modification.
+
+Toutes les opérations doivent préserver les données existantes.
+
+Avant chaque modification importante, prévoir une sauvegarde ou un point de restauration adapté aux possibilités du projet. Ne jamais exécuter une opération destructive.
+
+---
+
+# 2. SYSTÈME OBLIGATOIRE D'EXAMEN APRÈS CHAQUE CHAPITRE
+
+Je veux mettre en place un système de progression pédagogique contrôlé.
+
+Chaque formation contient plusieurs chapitres. L'étudiant doit obligatoirement terminer un chapitre et réussir son examen avant de pouvoir accéder au suivant.
+
+### Fonctionnement obligatoire
+
+Exemple pour une formation de 15 chapitres :
+
+- Chapitre 1 : accessible.
+- Examen du chapitre 1 : obligatoire.
+- Si la note est inférieure à 75 % : chapitre 2 reste verrouillé.
+- Si la note est égale ou supérieure à 75 % : chapitre 1 est validé et chapitre 2 devient accessible.
+- Le même mécanisme s'applique à tous les chapitres suivants.
+
+### Règle de validation
+
+<75 % : examen non réussi.
+
+≥75 % : examen réussi.
+
+La note de 75 % doit toujours être considérée comme une réussite.
+
+### Conditions d'accès
+
+Un étudiant ne doit pas pouvoir :
+
+- Ouvrir directement un chapitre non autorisé.
+- Accéder à un chapitre suivant sans avoir réussi l'examen précédent.
+- Modifier manuellement sa note.
+- Déclarer lui-même un chapitre comme terminé.
+- Contourner les restrictions en changeant l'URL.
+- Modifier les résultats depuis les outils du navigateur.
+- Utiliser une requête directe pour obtenir un accès non autorisé.
+
+Les restrictions doivent être vérifiées côté serveur et dans les mécanismes de sécurité existants, et pas uniquement dans l'interface.
+
+### État de chaque chapitre
+
+Afficher clairement l'un des états suivants :
+
+- Non commencé.
+- En cours de lecture.
+- Lecture terminée.
+- Examen à passer.
+- Examen échoué.
+- Chapitre validé.
+- Chapitre verrouillé.
+
+Les états doivent être cohérents avec les données réelles.
+
+---
+
+# 3. SYSTÈME D'EXAMEN AUTOMATIQUE APRÈS CHAQUE CHAPITRE
+
+À la fin de chaque chapitre, afficher automatiquement une invitation à passer l'examen correspondant.
+
+L'étudiant doit pouvoir accéder à l'examen uniquement après avoir rempli les conditions de lecture et de progression déjà prévues dans le système.
+
+### Types de questions à prendre en charge
+
+Selon les possibilités existantes :
+
+1. Questions à choix multiples.
+2. Questions à réponse unique.
+3. Questions à réponses multiples.
+4. Vrai ou faux.
+5. Questions à réponse courte.
+6. Questions nécessitant une réponse rédigée.
+
+Chaque question doit posséder une réponse attendue ou une méthode de correction adaptée à son type.
+
+### Présentation de l'examen
+
+L'interface doit afficher :
+
+- Nom de la formation.
+- Numéro et titre du chapitre.
+- Titre de l'examen.
+- Nombre total de questions.
+- Barème.
+- Instructions.
+- Progression de l'examen.
+- Temps restant, uniquement si une durée est déjà configurée ou prévue dans les paramètres pédagogiques.
+
+Les questions doivent être présentées de façon claire et professionnelle.
+
+Les réponses doivent être enregistrées de manière fiable pendant l'examen, dans la mesure permise par le système existant, afin de limiter les pertes en cas de problème de connexion.
+
+### Calcul automatique de la note
+
+Après validation définitive des réponses :
+
+1. Enregistrer les réponses soumises.
+2. Corriger automatiquement toutes les questions objectivement corrigibles.
+3. Calculer la note réelle.
+4. Calculer le pourcentage obtenu.
+5. Déterminer automatiquement si l'étudiant a réussi.
+6. Enregistrer le résultat dans l'historique existant.
+7. Mettre à jour la progression pédagogique.
+8. Déverrouiller le chapitre suivant uniquement en cas de réussite.
+
+Le calcul doit être fiable, cohérent et effectué par une logique de confiance côté serveur.
+
+Ne jamais considérer une réponse non soumise comme une réponse correcte.
+
+### Correction immédiate et automatique
+
+C'est une fonctionnalité prioritaire.
+
+Dès que l'étudiant clique sur **« Valider mes réponses »**, il doit recevoir automatiquement sa correction et son résultat, sans attendre une intervention manuelle d'un administrateur.
+
+Afficher immédiatement :
+
+- Sa note obtenue.
+- Son pourcentage.
+- Le nombre de bonnes réponses.
+- Le nombre de mauvaises réponses.
+- Le nombre de réponses non fournies.
+- La note minimale exigée : 75 %.
+- Son statut : RÉUSSI ou NON RÉUSSI.
+
+Pour chaque question, afficher :
+
+- La question.
+- La réponse donnée par l'étudiant.
+- La bonne réponse.
+- L'indication correcte ou incorrecte.
+- Une explication pédagogique lorsque celle-ci est disponible.
+
+Les corrections doivent apparaître immédiatement après la validation définitive.
+
+**Important :** ne jamais révéler les bonnes réponses avant la soumission définitive de l'examen.
+
+Pour les réponses rédigées nécessitant une appréciation humaine, ne pas inventer une correction automatique. Utiliser le mécanisme de correction manuelle existant et maintenir le chapitre bloqué tant que la note définitive n'est pas validée.
+
+### Résultat d'un examen réussi
+
+Afficher un message professionnel :
+
+« Félicitations ! Vous avez réussi l'examen de ce chapitre. Votre note est de XX %. Vous pouvez maintenant accéder au chapitre suivant. »
+
+Le bouton suivant doit devenir disponible :
+
+**ACCÉDER AU CHAPITRE SUIVANT**
+
+### Résultat d'un examen échoué
+
+Afficher :
+
+« Vous n'avez pas encore atteint la note minimale de réussite de 75 %. Consultez les corrections, révisez le chapitre et essayez à nouveau. Le chapitre suivant reste verrouillé. »
+
+Afficher un bouton :
+
+**REPRENDRE L'EXAMEN**
+
+Le système doit permettre de recommencer l'examen sans effacer les tentatives précédentes.
+
+Conserver l'historique de toutes les tentatives, leurs dates et leurs résultats.
+
+Par défaut, permettre de nouvelles tentatives sans limite artificielle, sauf si une règle de limitation existe déjà et est configurée par le SUPERADMIN.
+
+Une nouvelle tentative ne doit jamais écraser les résultats historiques précédents.
+
+---
+
+# 4. SYSTÈME DE PROGRESSION AUTOMATIQUE ENTRE LES CHAPITRES
+
+Je veux une progression pédagogique entièrement automatisée.
+
+### Exemple concret
+
+Un étudiant suit une formation de 15 chapitres.
+
+| Chapitre | Note | Statut |
+|---|---:|---|
+| Chapitre 1 | 85 % | Validé |
+| Chapitre 2 | 90 % | Validé |
+| Chapitre 3 | 65 % | Échoué |
+| Chapitre 4 | — | Verrouillé |
+| Chapitre 5 | — | Verrouillé |
+
+Dans cet exemple, l'étudiant ne peut pas accéder au chapitre 4 tant que le chapitre 3 n'est pas réussi.
+
+Lorsque l'étudiant réussit le chapitre 3 avec une note de 75 % ou plus, le chapitre 4 devient automatiquement accessible.
+
+### Progression de la formation
+
+Calculer automatiquement le pourcentage d'avancement à partir du nombre de chapitres validés par rapport au nombre total de chapitres de la formation.
+
+Exemple :
+
+15 chapitres au total.
+
+9 chapitres validés.
+
+Progression : 60 %.
+
+Ne pas calculer la progression à partir des simples ouvertures de pages ou des clics.
+
+La progression pédagogique doit refléter les validations réellement obtenues.
+
+---
+
+# 5. EXAMEN FINAL GÉNÉRAL OBLIGATOIRE
+
+Après avoir validé tous les chapitres de sa formation, l'étudiant doit accéder à un examen final général.
+
+Cet examen doit porter sur l'ensemble du programme étudié.
+
+### Conditions d'accès
+
+L'examen final doit rester verrouillé tant que tous les examens des chapitres ne sont pas réussis.
+
+Lorsque tous les chapitres sont validés, afficher automatiquement :
+
+**FÉLICITATIONS ! VOUS AVEZ TERMINÉ LES CHAPITRES DE LA FORMATION.**
+
+Puis afficher :
+
+**PASSER L'EXAMEN FINAL**
+
+### Contenu de l'examen final
+
+L'examen final doit évaluer les connaissances générales acquises pendant la formation.
+
+Il doit contenir des questions provenant de l'ensemble des chapitres, avec une répartition cohérente.
+
+Selon les fonctionnalités existantes, utiliser :
+
+- Questions à choix multiples.
+- Vrai ou faux.
+- Questions à réponses multiples.
+- Questions de compréhension.
+- Questions pratiques.
+- Questions de mise en situation.
+
+Le SUPERADMIN doit pouvoir consulter et contrôler la configuration de cet examen final si les fonctionnalités de gestion de questions sont déjà disponibles.
+
+### Correction automatique
+
+Après validation :
+
+- Corriger automatiquement les questions objectives.
+- Calculer la note finale.
+- Afficher immédiatement le résultat.
+- Présenter les bonnes et mauvaises réponses.
+- Afficher les explications disponibles.
+- Enregistrer la tentative.
+- Mettre à jour le statut final de la formation.
+
+Les réponses nécessitant une correction humaine doivent être identifiées et ne doivent pas être artificiellement considérées comme réussies.
+
+### Seuil de réussite obligatoire
+
+<75 % : EXAMEN FINAL NON RÉUSSI.
+
+≥75 % : EXAMEN FINAL RÉUSSI.
+
+### Si l'étudiant échoue
+
+- Le certificat ne doit pas être délivré.
+- L'étudiant doit pouvoir consulter sa correction.
+- Il doit pouvoir réviser.
+- Il doit pouvoir reprendre l'examen selon les règles de tentatives configurées.
+- Toutes ses tentatives doivent rester enregistrées.
+
+### Si l'étudiant réussit
+
+Afficher :
+
+« FÉLICITATIONS ! VOUS AVEZ RÉUSSI L'EXAMEN FINAL DE VOTRE FORMATION AVEC UN SCORE DE XX %. VOUS ÊTES DÉSORMAIS ADMIS À LA FORMATION. »
+
+Le système doit alors autoriser la délivrance du certificat.
+
+---
+
+# 6. DÉLIVRANCE AUTOMATIQUE DU CERTIFICAT
+
+La délivrance du certificat doit être soumise à deux conditions obligatoires :
+
+1. Tous les examens des chapitres doivent être réussis.
+2. L'examen final général doit être réussi avec une note minimale de 75 %.
+
+Aucun étudiant ne doit recevoir un certificat de réussite simplement parce qu'il a ouvert tous les chapitres ou terminé les leçons.
+
+### Déclenchement automatique
+
+Lorsque toutes les conditions sont satisfaites, le système doit :
+
+- Déclarer la formation comme réussie.
+- Enregistrer la note finale.
+- Enregistrer la date de réussite.
+- Déclencher la génération du certificat avec le mécanisme documentaire existant.
+- Associer le certificat au bon étudiant et à la bonne formation.
+- Afficher le certificat dans l'espace étudiant.
+- Permettre de télécharger le certificat en PDF si cette fonctionnalité est disponible ou peut être intégrée sans modifier l'architecture existante.
+- Permettre son impression.
+
+### Informations du certificat
+
+Le certificat doit afficher :
+
+- Logo officiel du CPA.
+- Nom du Centre Professionnel Aliane.
+- Nom et prénom de l'étudiant.
+- Intitulé exact de la formation.
+- Date de délivrance.
+- Mention de réussite.
+- Note de l'examen final.
+- Signature ou espace réservé à la signature de l'autorité compétente.
+- Numéro de certificat unique, si le système existant permet de le générer.
+- Code ou mécanisme de vérification, uniquement si une solution compatible existe.
+
+Le certificat doit avoir une présentation professionnelle, institutionnelle, élégante et adaptée à l'impression.
+
+### Sécurité du certificat
+
+- Un étudiant ne doit pas pouvoir générer lui-même un certificat non autorisé.
+- Un certificat ne doit pas être généré si les conditions de réussite ne sont pas remplies.
+- Un étudiant ne doit pas pouvoir modifier sa note pour obtenir un certificat.
+- Les certificats déjà délivrés doivent être conservés.
+- Les informations historiques ne doivent pas être effacées.
+
+Le certificat doit être lié à une réussite réelle et vérifiable.
+
+---
+
+# 7. ESPACE SUPERADMIN — CONTRÔLE TOTAL ET SUPERVISION PÉDAGOGIQUE
+
+Je veux renforcer considérablement l'espace SUPERADMIN afin qu'il puisse superviser chaque étudiant et l'ensemble des formations.
+
+**Le SUPERADMIN doit disposer d'une vision complète de l'activité pédagogique, tout en conservant les permissions et la sécurité de l'architecture existante.**
+
+Créer ou améliorer une rubrique :
+
+## CENTRE DE SUPERVISION PÉDAGOGIQUE
+
+### A. Tableau de bord général
+
+Afficher des indicateurs actualisés :
+
+- Nombre total d'étudiants inscrits.
+- Nombre d'étudiants actifs.
+- Nombre d'étudiants inactifs.
+- Nombre d'étudiants en formation.
+- Nombre d'étudiants ayant terminé leur formation.
+- Nombre d'étudiants ayant réussi leur examen final.
+- Nombre d'étudiants en attente d'examen.
+- Nombre d'étudiants ayant échoué.
+- Nombre de certificats délivrés.
+- Nombre de formations disponibles.
+- Taux global de réussite.
+- Progression moyenne des étudiants.
+
+Les statistiques doivent provenir des données réelles et ne jamais être simulées.
+
+### B. Fiche détaillée de chaque étudiant
+
+Le SUPERADMIN doit pouvoir ouvrir le profil pédagogique individuel de chaque étudiant.
+
+Afficher :
+
+**Informations générales**
+- Nom et prénom.
+- Identifiant étudiant.
+- Adresse électronique si disponible.
+- Formation suivie.
+- Date d'inscription.
+- Statut du compte.
+- Statut de la formation.
+
+**Progression pédagogique**
+- Nombre total de chapitres.
+- Chapitres commencés.
+- Chapitres terminés.
+- Chapitres validés.
+- Chapitres échoués.
+- Chapitres verrouillés.
+- Pourcentage global de progression.
+- Date de dernière activité.
+- Prochaine étape autorisée.
+
+**Résultats académiques**
+- Note de chaque examen.
+- Statut de chaque examen.
+- Nombre de tentatives.
+- Meilleure note.
+- Dernière note.
+- Moyenne des examens.
+- Note de l'examen final.
+- Statut de certification.
+
+**Activité de l'étudiant**
+- Date et heure de connexion lorsque ces données sont disponibles.
+- Dernière activité enregistrée.
+- Durée des sessions.
+- Temps consacré à chaque chapitre.
+- Temps total de lecture estimé.
+- Historique des examens.
+- Historique des validations.
+- Historique des certificats.
+
+### C. Suivi du temps de lecture
+
+Je veux que le SUPERADMIN puisse connaître le temps que chaque étudiant consacre réellement à l'apprentissage.
+
+Pour chaque chapitre, afficher :
+
+- Heure de première ouverture.
+- Dernière date de consultation.
+- Temps actif estimé.
+- Nombre de sessions.
+- Progression de lecture.
+- Statut de lecture.
+
+Le calcul du temps doit être fiable.
+
+Ne pas additionner simplement le temps pendant lequel une page reste ouverte sans activité.
+
+Utiliser les mécanismes existants pour détecter les sessions actives, les changements de page et les périodes d'inactivité, sans collecter inutilement des informations personnelles.
+
+Le système doit éviter de compter plusieurs fois une même session ou d'additionner simultanément plusieurs onglets de manière incorrecte.
+
+Le temps de lecture doit être présenté comme une estimation du temps d'activité, et non comme une preuve absolue que l'étudiant a effectivement lu chaque ligne.
+
+### D. Historique complet
+
+Le SUPERADMIN doit pouvoir consulter l'historique chronologique de chaque étudiant :
+
+- Inscription.
+- Début de formation.
+- Ouverture des chapitres.
+- Validation des examens.
+- Échecs.
+- Nouvelles tentatives.
+- Réussites.
+- Examen final.
+- Délivrance du certificat.
+
+Les événements importants doivent être horodatés.
+
+### E. Recherche et filtres
+
+Ajouter des filtres permettant de rechercher les étudiants par :
+
+- Nom.
+- Identifiant.
+- Formation.
+- Statut.
+- Progression.
+- Résultat.
+- Date d'inscription.
+- Date de dernière activité.
+- Statut de certification.
+
+### F. Rapports et exportation
+
+Permettre au SUPERADMIN d'obtenir des rapports professionnels :
+
+- Liste des étudiants.
+- Résultats par formation.
+- Résultats par chapitre.
+- Étudiants en difficulté.
+- Étudiants ayant échoué.
+- Étudiants ayant réussi.
+- Progression individuelle.
+- Progression globale.
+- Certificats délivrés.
+
+Prévoir l'exportation en PDF ou Excel lorsque cela est compatible avec les fonctionnalités et les bibliothèques déjà utilisées.
+
+### G. Contrôle administratif des étudiants
+
+Le SUPERADMIN doit pouvoir, dans les limites des permissions et des règles de sécurité :
+
+- Consulter les résultats.
+- Consulter les tentatives.
+- Consulter les progressions.
+- Consulter les temps d'activité.
+- Consulter les historiques.
+- Contrôler les paramètres d'évaluation disponibles.
+- Identifier les étudiants bloqués.
+- Identifier les problèmes de progression.
+- Vérifier les certificats délivrés.
+
+Si une intervention administrative exceptionnelle sur un résultat ou une validation est déjà prise en charge ou peut être ajoutée sans changer la structure de données, elle doit être strictement contrôlée.
+
+Toute intervention exceptionnelle doit enregistrer l'identité de l'administrateur, la date, l'ancienne valeur, la nouvelle valeur et le motif.
+
+Ne jamais permettre de modification silencieuse des notes.
+
+---
+
+# 8. ESPACE ÉTUDIANT — TABLEAU DE BORD PERSONNEL
+
+Je veux un tableau de bord moderne, clair, professionnel et facile à utiliser.
+
+Chaque étudiant doit pouvoir comprendre immédiatement où il se trouve dans sa formation, ce qu'il a déjà réussi et ce qu'il lui reste à accomplir.
+
+Créer ou améliorer une rubrique :
+
+## MON ESPACE D'APPRENTISSAGE
+
+### A. Tableau de bord principal
+
+Afficher :
+
+- Bonjour, [Prénom de l'étudiant].
+- Nom de la formation.
+- Progression générale en pourcentage.
+- Nombre de chapitres validés.
+- Nombre de chapitres restants.
+- Nombre d'examens réussis.
+- Nombre d'examens échoués.
+- Moyenne des examens.
+- Dernière activité.
+- Statut de la formation.
+
+### B. Progression visuelle
+
+Afficher une barre de progression claire.
+
+Exemple :
+
+FORMATION : INITIATION À L'INFORMATIQUE
+
+<Progression illustrative : 60 %>
+
+9 chapitres validés sur 15.
+
+La progression doit être calculée à partir des validations réelles.
+
+### C. Tableau des chapitres
+
+Afficher tous les chapitres de la formation.
+
+| Chapitre | Résultat | Statut | Action |
+|---|---|---|---|
+| Chapitre 1 | 85 % | Validé | Consulter |
+| Chapitre 2 | 90 % | Validé | Consulter |
+| Chapitre 3 | 65 % | À reprendre | Revoir l'examen |
+| Chapitre 4 | — | Verrouillé | Indisponible |
+
+Les boutons doivent correspondre aux véritables autorisations de l'étudiant.
+
+### D. Mes notes
+
+Créer une section permettant de consulter :
+
+- Note de chaque examen.
+- Pourcentage obtenu.
+- Date de passage.
+- Nombre de tentatives.
+- Meilleure note.
+- Statut de réussite.
+- Moyenne générale.
+
+### E. Mes corrections
+
+L'étudiant doit pouvoir retrouver les corrections de ses examens déjà soumis :
+
+- Questions.
+- Réponses fournies.
+- Bonnes réponses.
+- Explications.
+- Résultat final.
+
+Ne jamais afficher les réponses des examens futurs ou non encore soumis.
+
+### F. Mon activité
+
+Afficher :
+
+- Temps d'activité estimé.
+- Temps consacré à chaque chapitre.
+- Dernière consultation.
+- Nombre de sessions.
+- Historique de progression.
+
+### G. Mon certificat
+
+Créer une section dédiée au certificat.
+
+Avant la réussite de l'examen final, afficher :
+
+« Votre certificat sera disponible après la validation de tous les chapitres et la réussite de l'examen final avec une note minimale de 75 %. »
+
+Après réussite :
+
+- Afficher le statut ADMIS.
+- Afficher la date de réussite.
+- Afficher la note finale.
+- Présenter le certificat.
+- Permettre de télécharger ou d'imprimer le PDF selon les capacités du système.
+
+---
+
+# 9. SYSTÈME DE NOTATION ET FIABILITÉ DES RÉSULTATS
+
+Toutes les évaluations doivent suivre les mêmes règles fondamentales.
+
+### Seuil obligatoire
+
+75 % est la note minimale de réussite.
+
+### Calcul
+
+Le système doit calculer le pourcentage à partir des points réellement obtenus et du total des points possibles.
+
+Formule :
+
+Pourcentage = (Points obtenus / Points possibles) × 100.
+
+Le résultat doit être correctement arrondi pour l'affichage, sans utiliser un arrondi qui permettrait à une note réellement inférieure à 75 % de devenir artificiellement une réussite.
+
+### Exemple
+
+| Points obtenus | Points possibles | Résultat | Décision |
+|---:|---:|---:|---|
+| 90 | 100 | 90 % | Réussi |
+| 75 | 100 | 75 % | Réussi |
+| 74 | 100 | 74 % | Échoué |
+| 60 | 100 | 60 % | Échoué |
+
+### Intégrité des résultats
+
+- Les notes doivent être calculées à partir des réponses réellement soumises.
+- Les réponses doivent être associées à la bonne tentative.
+- Les tentatives doivent être conservées.
+- Une double soumission ne doit pas créer deux résultats contradictoires.
+- Les opérations doivent être sécurisées contre les manipulations.
+- Un résultat validé ne doit pas être modifiable par l'étudiant.
+- Les contrôles doivent être effectués côté serveur lorsque l'architecture le permet.
+- Les droits d'accès doivent être appliqués aux données individuelles.
+
+---
+
+# 10. NOTIFICATIONS AUTOMATIQUES
+
+Ajouter des notifications internes dans la plateforme, en réutilisant le système de notification existant.
+
+### Notifications pour les étudiants
+
+- Examen du chapitre disponible.
+- Examen réussi.
+- Examen échoué.
+- Chapitre suivant débloqué.
+- Tous les chapitres terminés.
+- Examen final disponible.
+- Examen final réussi.
+- Examen final échoué.
+- Certificat disponible.
+
+### Notifications pour le SUPERADMIN
+
+- Nouvel étudiant inscrit.
+- Étudiant ayant validé un chapitre.
+- Étudiant ayant échoué à un examen.
+- Étudiant ayant terminé une formation.
+- Étudiant ayant réussi l'examen final.
+- Certificat délivré.
+- Activité inhabituelle ou anomalie de progression.
+
+Ne pas annoncer une notification si l'événement correspondant n'a pas réellement été enregistré.
+
+---
+
+# 11. DESIGN ET EXPÉRIENCE UTILISATEUR
+
+Je veux une interface de qualité professionnelle, moderne et adaptée à une plateforme de formation.
+
+Conserver l'identité visuelle actuelle du CPA.
+
+Ne pas modifier inutilement le design général du site.
+
+Améliorer uniquement les interfaces nécessaires :
+
+- Tableau de bord étudiant.
+- Écran des examens.
+- Écran des corrections.
+- Tableau de progression.
+- Tableau de bord SUPERADMIN.
+- Fiche pédagogique individuelle.
+- Section des certificats.
+
+### Exigences visuelles
+
+- Interface responsive pour ordinateur, tablette et téléphone.
+- Navigation simple.
+- Indicateurs de progression visuels.
+- Tableaux lisibles.
+- Graphiques professionnels.
+- Couleurs cohérentes.
+- Boutons clairement identifiés.
+- Messages de réussite et d'échec faciles à comprendre.
+- États de chargement.
+- Messages d'erreur compréhensibles.
+- Aucune information importante cachée.
+
+Éviter les interfaces surchargées.
+
+---
+
+# 12. SÉCURITÉ ET PROTECTION DES DONNÉES EXISTANTES
+
+La sécurité est prioritaire.
+
+Les données des étudiants sont précieuses et doivent rester intactes.
+
+Respecter les mécanismes actuels d'authentification et les politiques d'accès.
+
+### Contrôles indispensables
+
+1. Un étudiant ne peut consulter que ses propres résultats et son propre historique.
+2. Un étudiant ne peut pas consulter les réponses d'examens non soumis.
+3. Un étudiant ne peut pas modifier sa progression.
+4. Un étudiant ne peut pas débloquer un chapitre sans validation.
+5. Un étudiant ne peut pas créer ou modifier son certificat.
+6. Un ADMIN ne doit pas obtenir automatiquement les permissions réservées au SUPERADMIN.
+7. Le SUPERADMIN conserve les droits de supervision correspondant à son rôle.
+8. Les tentatives et les notes doivent être protégées contre les modifications non autorisées.
+9. Les données historiques doivent être préservées.
+10. Les accès doivent respecter les politiques de sécurité et les règles RLS existantes.
+
+Ne jamais exposer les clés secrètes, les identifiants privilégiés ou les fonctions administratives sensibles dans le code exécuté par le navigateur.
+
+Ne pas désactiver les politiques RLS pour faire fonctionner une fonctionnalité.
+
+Ne pas accorder des droits généraux à tous les utilisateurs.
+
+Ne pas contourner les contrôles de sécurité pour accélérer le développement.
+
+---
+
+# 13. COMPATIBILITÉ AVEC LES DONNÉES ET LES ÉTUDIANTS DÉJÀ INSCRITS
+
+Les étudiants actuellement inscrits doivent continuer à utiliser leurs comptes sans interruption.
+
+Leurs informations doivent rester intactes :
+
+- Comptes.
+- Profils.
+- Inscriptions.
+- Formations.
+- Chapitres.
+- Leçons.
+- Résultats existants.
+- Progression déjà enregistrée.
+- Documents.
+- Certificats éventuellement délivrés.
+
+Ne pas remettre les étudiants à zéro.
+
+Ne pas leur demander de se réinscrire.
+
+Ne pas supprimer leurs anciennes données pour introduire le nouveau système.
+
+### Initialisation des étudiants existants
+
+Avant d'appliquer les nouvelles règles, examiner les données déjà présentes.
+
+Préserver les validations, résultats et progressions qui peuvent être établis de manière fiable.
+
+Ne pas déclarer automatiquement un ancien étudiant en échec ou lui faire perdre son accès à une formation déjà commencée.
+
+Si un historique ne permet pas de déterminer si un chapitre a été validé selon la nouvelle règle des 75 %, ne pas inventer un résultat. Signaler le cas au SUPERADMIN et appliquer une règle de transition non destructive à faire valider.
+
+Les nouveaux contrôles doivent être compatibles avec les inscriptions existantes.
+
+---
+
+# 14. TESTS OBLIGATOIRES AVANT LA MISE EN PRODUCTION
+
+Ne considère pas la mission comme terminée après avoir simplement créé les interfaces.
+
+Tu dois tester réellement le fonctionnement du système.
+
+### Scénario 1 — Réussite d'un chapitre
+
+Créer ou utiliser un compte de test.
+
+- Ouvrir le chapitre 1.
+- Passer son examen.
+- Obtenir 80 %.
+- Vérifier la correction automatique.
+- Vérifier que le chapitre 2 devient accessible.
+- Vérifier que le résultat est enregistré.
+
+### Scénario 2 — Échec d'un chapitre
+
+- Passer un examen.
+- Obtenir 60 %.
+- Vérifier que le chapitre suivant reste verrouillé.
+- Vérifier que la correction est affichée.
+- Recommencer l'examen.
+- Obtenir 75 %.
+- Vérifier que le chapitre suivant est débloqué.
+
+### Scénario 3 — Seuil exact
+
+- Obtenir exactement 75 %.
+- Vérifier que l'étudiant est déclaré admis.
+
+### Scénario 4 — Tentative de contournement
+
+- Essayer d'accéder directement à un chapitre verrouillé.
+- Essayer de modifier une note depuis le navigateur.
+- Essayer d'accéder aux résultats d'un autre étudiant.
+- Essayer de générer un certificat sans avoir réussi l'examen final.
+
+Toutes ces tentatives doivent être refusées.
+
+### Scénario 5 — Examen final
+
+- Terminer tous les chapitres.
+- Vérifier le déverrouillage de l'examen final.
+- Obtenir 70 %.
+- Vérifier que le certificat reste inaccessible.
+- Recommencer l'examen.
+- Obtenir 85 %.
+- Vérifier que la formation est déclarée réussie.
+- Vérifier que le certificat est généré et accessible.
+
+### Scénario 6 — Supervision
+
+Vérifier que le SUPERADMIN peut :
+
+- Retrouver un étudiant.
+- Consulter sa progression.
+- Voir ses notes.
+- Voir ses tentatives.
+- Consulter ses temps d'activité estimés.
+- Consulter son historique.
+- Voir son statut de certification.
+
+### Scénario 7 — Données existantes
+
+Vérifier que :
+
+- Les anciens comptes fonctionnent.
+- Les inscriptions sont intactes.
+- Les cours sont toujours disponibles.
+- Les anciens résultats sont conservés.
+- Les permissions habituelles fonctionnent.
+- Aucune donnée n'a été supprimée ou réinitialisée.
+
+### Scénario 8 — Compatibilité
+
+Tester les fonctionnalités sur :
+
+- Ordinateur.
+- Tablette.
+- Téléphone.
+- Différents comptes et rôles.
+- Connexion normale et conditions de réseau instable lorsque cela est possible.
+
+---
+
+# 15. MÉTHODE DE DÉVELOPPEMENT EXIGÉE
+
+Procéder avec prudence et méthode.
+
+**PHASE 1 — AUDIT**
+
+Examiner le projet et identifier les mécanismes existants. Ne modifier aucun fichier pendant cette phase.
+
+**PHASE 2 — PLAN D'INTÉGRATION**
+
+Présenter les fonctionnalités existantes qui peuvent être réutilisées, les fichiers concernés et les éventuelles limitations.
+
+**PHASE 3 — DÉVELOPPEMENT**
+
+Intégrer les nouvelles fonctionnalités sans reconstruire l'application ni modifier sa structure de données.
+
+Limiter les changements aux éléments strictement nécessaires.
+
+**PHASE 4 — TESTS**
+
+Tester tous les scénarios pédagogiques, les droits d'accès, la correction automatique et la conservation des données.
+
+**PHASE 5 — VÉRIFICATION FINALE**
+
+Vérifier que toutes les fonctionnalités précédentes de la plateforme continuent de fonctionner.
+
+**PHASE 6 — RAPPORT**
+
+Présenter un rapport clair contenant :
+
+- Les fichiers modifiés.
+- Les fonctionnalités ajoutées.
+- Les fonctionnalités réutilisées.
+- Les tests effectués.
+- Les résultats de chaque test.
+- Les éventuelles limitations.
+- Les éventuelles opérations manuelles nécessaires.
+- La confirmation que les données existantes ont été préservées.
+
+Ne prétends jamais qu'un test a réussi s'il n'a pas réellement été exécuté.
+
+---
+
+# 16. RÉSULTAT FINAL ATTENDU
+
+Je veux obtenir un système pédagogique complet dans lequel :
+
+1. L'étudiant suit les chapitres dans l'ordre.
+2. Chaque chapitre se termine par un examen obligatoire.
+3. La note minimale de réussite est de 75 %.
+4. La correction est automatique et immédiate pour les questions objectivement corrigibles.
+5. L'étudiant voit sa note et ses corrections après validation.
+6. Un échec bloque le chapitre suivant.
+7. Une réussite débloque automatiquement le chapitre suivant.
+8. Toutes les tentatives sont conservées.
+9. Tous les chapitres doivent être validés avant l'examen final.
+10. L'examen final porte sur l'ensemble de la formation.
+11. L'examen final exige également 75 % minimum.
+12. Le certificat est délivré uniquement après réussite de toutes les étapes.
+13. Le SUPERADMIN dispose d'une supervision complète des étudiants.
+14. L'étudiant dispose d'un tableau de bord personnel avec ses notes et sa progression.
+15. Les temps d'activité et de lecture estimés sont consultables.
+16. Les données des étudiants déjà inscrits sont intégralement conservées.
+17. Les fonctionnalités existantes de la plateforme restent opérationnelles.
+
+## INSTRUCTION FINALE — PRIORITÉ ABSOLUE
+
+Exécute cette mission comme un développeur senior spécialisé dans les plateformes LMS, les systèmes d'évaluation, la sécurité applicative et les applications éducatives.
+
+Ne prends aucune initiative destructive.
+
+Ne change pas mon architecture pour des raisons de simplicité.
+
+Ne remplace pas mes fonctionnalités existantes.
+
+Ne touche pas inutilement à ma base de données.
+
+Ne supprime aucune donnée.
+
+Ne crée pas de fausses statistiques.
+
+Ne simule pas les résultats.
+
+Ne considère pas une fonctionnalité comme terminée simplement parce que son interface est visible.
+
+**Je veux une intégration réelle, fonctionnelle, testée et sécurisée, qui s'ajoute à mon système actuel sans le casser.**
+
+Si une fonctionnalité exige une modification de la base de données, arrête-toi avant cette modification et explique précisément pourquoi elle est indispensable. Attends mon autorisation.
+
+**OBJECTIF : faire évoluer la plateforme du CPA vers un véritable système de formation en ligne avec progression contrôlée, examens automatiques, suivi pédagogique individuel, supervision SUPERADMIN et certification officielle basée sur un seuil de réussite de 75 %.**

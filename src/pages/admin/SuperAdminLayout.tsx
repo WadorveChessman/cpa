@@ -12,6 +12,7 @@ import {
   FileText,
   FolderTree,
   Globe,
+  GraduationCap,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -32,10 +33,12 @@ import { canAccessSuperAdmin } from '../../lib/domainRules';
 import { SuperAdminGate } from './SuperAdminGate';
 import { SuperAdminOverview } from './SuperAdminOverview';
 import { SuperAdminOperations } from './SuperAdminOperations';
+import { SuperAdminPedagogy } from './SuperAdminPedagogy';
 import { SuperAdminSystem } from './SuperAdminSystem';
 
 type AdminSection =
   | 'overview'
+  | 'pedagogy'
   | 'courses'
   | 'sessions'
   | 'categories'
@@ -61,6 +64,7 @@ const SIDEBAR_ITEMS: {
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { id: 'overview', label: 'Vue générale', icon: LayoutDashboard },
+  { id: 'pedagogy', label: 'Supervision pédagogique', icon: GraduationCap },
   { id: 'courses', label: 'Formations', icon: BookOpen },
   { id: 'sessions', label: 'Séances & Présences', icon: CalendarDays },
   { id: 'categories', label: 'Catégories', icon: FolderTree },
@@ -403,6 +407,7 @@ export const SuperAdminConsole: React.FC<{ onNavigate: (path: string) => void }>
           {section === 'overview' && (
             <SuperAdminOverview onOpenDiagnostics={() => setSection('diagnostics')} />
           )}
+          {section === 'pedagogy' && <SuperAdminPedagogy />}
           {[
             'courses',
             'sessions',

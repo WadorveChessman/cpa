@@ -137,7 +137,7 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
     fullDescription: '',
     objectivesText: '',
     skillsText: '',
-    passingScore: 70,
+    passingScore: 75,
     coverImageUrl: '',
   });
   const [reviewNotes, setReviewNotes] = useState('');

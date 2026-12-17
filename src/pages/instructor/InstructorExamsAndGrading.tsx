@@ -50,8 +50,8 @@ export const InstructorExamsAndGrading: React.FC<InstructorExamsAndGradingProps>
     title: '',
     description: '',
     durationMinutes: 45,
-    passingScore: 70,
-    maxAttempts: 2,
+    passingScore: 75,
+    maxAttempts: 0,
     availableFrom: '',
     availableUntil: '',
     shuffleQuestions: false,
@@ -87,8 +87,8 @@ export const InstructorExamsAndGrading: React.FC<InstructorExamsAndGradingProps>
       title: '',
       description: '',
       durationMinutes: 45,
-      passingScore: 70,
-      maxAttempts: 2,
+      passingScore: 75,
+      maxAttempts: 0,
       availableFrom: '',
       availableUntil: '',
       shuffleQuestions: false,
@@ -330,17 +330,19 @@ export const InstructorExamsAndGrading: React.FC<InstructorExamsAndGradingProps>
             </select>
           </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Chapitre associé (optionnel)</label>
+            <label className="block font-medium text-slate-700 mb-1">Chapitre associé (ou Final)</label>
             <select
               value={examDraft.moduleId || ''}
               onChange={(e) => setExamDraft((d) => ({ ...d, moduleId: e.target.value || undefined }))}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
             >
-              <option value="">Examen global de la formation</option>
+              <option value="">Examen Final de la formation</option>
               {modules
                 .filter((m) => m.courseId === examDraft.courseId)
-                .map((m) => (
-                  <option key={m.id} value={m.id}>{m.title}</option>
+                .map((m, idx) => (
+                  <option key={m.id} value={m.id}>
+                    Chapitre {idx + 1} : {m.title}
+                  </option>
                 ))}
             </select>
           </div>
@@ -370,32 +372,34 @@ export const InstructorExamsAndGrading: React.FC<InstructorExamsAndGradingProps>
 
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3 text-xs">
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Durée (min)</label>
+            <label className="block font-medium text-slate-700 mb-1">Durée (min, 0=libre)</label>
             <input
               type="number"
-              min={5}
+              min={0}
               value={examDraft.durationMinutes}
               onChange={(e) => setExamDraft((d) => ({ ...d, durationMinutes: Number(e.target.value) }))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 tabular-nums"
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Seuil réussite (%)</label>
+            <label className="block font-medium text-slate-700 mb-1">Seuil CPA (min 75%)</label>
             <input
               type="number"
-              min={10}
+              min={75}
               max={100}
-              value={examDraft.passingScore}
-              onChange={(e) => setExamDraft((d) => ({ ...d, passingScore: Number(e.target.value) }))}
+              value={Math.max(75, examDraft.passingScore)}
+              onChange={(e) =>
+                setExamDraft((d) => ({ ...d, passingScore: Math.max(75, Number(e.target.value)) }))
+              }
               className="w-full rounded-lg border border-slate-300 px-3 py-2 tabular-nums"
             />
           </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1">Tentatives max</label>
+            <label className="block font-medium text-slate-700 mb-1">Tentatives (0=Illimité)</label>
             <input
               type="number"
-              min={1}
-              max={10}
+              min={0}
+              max={20}
               value={examDraft.maxAttempts}
               onChange={(e) => setExamDraft((d) => ({ ...d, maxAttempts: Number(e.target.value) }))}
               className="w-full rounded-lg border border-slate-300 px-3 py-2 tabular-nums"
@@ -627,6 +631,25 @@ export const InstructorExamsAndGrading: React.FC<InstructorExamsAndGradingProps>
                   />
                 </div>
               )}
+
+              <div>
+                <label className="block text-slate-600 mb-1">
+                  Explication pédagogique affichée après soumission (optionnel)
+                </label>
+                <input
+                  value={q.explanation || ''}
+                  onChange={(e) =>
+                    setExamDraft((d) => ({
+                      ...d,
+                      questions: d.questions.map((x) =>
+                        x.id === q.id ? { ...x, explanation: e.target.value } : x
+                      ),
+                    }))
+                  }
+                  placeholder="Expliquez brièvement pourquoi la réponse est correcte..."
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                />
+              </div>
             </div>
           ))}
         </div>

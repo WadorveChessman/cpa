@@ -119,13 +119,36 @@ export const SuperAdminOperations: React.FC<{
   const [schTitle, setSchTitle] = useState('Bourse d’Excellence');
   const [schAmount, setSchAmount] = useState(5000);
 
-  // Création examen rapide
+  // Création / Gestion examen (Chapitre ou Examen Final, seuil >= 75%, tentatives illimitées par défaut)
   const [exCourseId, setExCourseId] = useState(db.courses[0]?.id ?? '');
+  const [exModuleId, setExModuleId] = useState('');
   const [exTitle, setExTitle] = useState('');
   const [exDuration, setExDuration] = useState(30);
-  const [exQuestionPrompt, setExQuestionPrompt] = useState('');
-  const [exOptionA, setExOptionA] = useState('');
-  const [exOptionB, setExOptionB] = useState('');
+  const [exPassingScore, setExPassingScore] = useState(75);
+  const [exMaxAttempts, setExMaxAttempts] = useState(0);
+  const [exQuestionsDraft, setExQuestionsDraft] = useState<
+    Array<{
+      prompt: string;
+      questionType: 'single_choice' | 'true_false' | 'short_answer';
+      optionA: string;
+      optionB: string;
+      optionC: string;
+      correctAnswer: string;
+      explanation: string;
+      points: number;
+    }>
+  >([
+    {
+      prompt: '',
+      questionType: 'single_choice',
+      optionA: 'Option A',
+      optionB: 'Option B',
+      optionC: 'Option C',
+      correctAnswer: 'Option A',
+      explanation: '',
+      points: 10,
+    },
+  ]);
 
   useEffect(() => {
     if (!stuCourse && db.courses[0]?.id) setStuCourse(db.courses[0].id);
@@ -1446,73 +1469,388 @@ export const SuperAdminOperations: React.FC<{
       {/* 8. EXAMENS */}
       {section === 'exams' && (
         <div className="space-y-6">
-          <h1 className="font-display text-2xl font-bold">Examens &amp; Évaluations</h1>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h1 className="font-display text-2xl font-bold">Examens &amp; Évaluations</h1>
+              <p className="text-xs text-slate-500">
+                Configurez les examens de chapitre et l’examen final de chaque formation (seuil CPA ≥ 75%, reprises illimitées par défaut).
+              </p>
+            </div>
+          </div>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               const targetCourseId = exCourseId || db.courses[0]?.id;
-              if (!targetCourseId || !exTitle.trim() || !exQuestionPrompt.trim()) {
-                setFeedback({ ok: false, text: 'Sélectionnez une formation et renseignez l’examen.' });
+              const validQuestions = exQuestionsDraft.filter((q) => q.prompt.trim().length > 0);
+              if (!targetCourseId || !exTitle.trim() || validQuestions.length === 0) {
+                setFeedback({
+                  ok: false,
+                  text: 'Sélectionnez une formation, saisissez un titre et au moins une question.',
+                });
                 return;
               }
               const id = crypto.randomUUID();
+              const threshold = Math.max(75, Math.min(100, Number(exPassingScore) || 75));
               const res = await saveExam({
                 id,
                 courseId: targetCourseId,
+                moduleId: exModuleId || undefined,
                 title: exTitle.trim(),
-                description: 'Évaluation officielle CPA',
-                durationMinutes: exDuration,
-                passingScore: 70,
-                maxAttempts: 3,
+                description: exModuleId
+                  ? 'Évaluation de fin de chapitre CPA (75% minimum requis)'
+                  : 'Examen Final de certification CPA (75% minimum requis)',
+                durationMinutes: Math.max(0, Number(exDuration) || 0),
+                passingScore: threshold,
+                maxAttempts: Math.max(0, Number(exMaxAttempts) || 0),
                 isPublished: true,
-                questions: [
-                  {
+                resultsPublished: true,
+                questions: validQuestions.map((q, idx) => {
+                  const opts =
+                    q.questionType === 'true_false'
+                      ? ['Vrai', 'Faux']
+                      : q.questionType === 'short_answer'
+                        ? []
+                        : [q.optionA, q.optionB, q.optionC]
+                            .map((v) => v.trim())
+                            .filter(Boolean);
+                  const expected = q.correctAnswer.trim() || opts[0] || '';
+                  return {
                     id: crypto.randomUUID(),
                     examId: id,
-                    questionType: 'single_choice',
-                    prompt: exQuestionPrompt.trim(),
-                    options: [exOptionA || 'Option A', exOptionB || 'Option B'],
-                    correctAnswers: [exOptionA || 'Option A'],
-                    points: 10,
-                    sortOrder: 1,
-                  },
-                ],
+                    questionType: q.questionType,
+                    prompt: q.prompt.trim(),
+                    options: opts,
+                    correctAnswers: expected ? [expected] : [],
+                    explanation: q.explanation.trim() || undefined,
+                    points: Math.max(1, Number(q.points) || 10),
+                    sortOrder: idx + 1,
+                  };
+                }),
               });
               if (!res.ok) {
                 setFeedback({ ok: false, text: res.error ?? 'Impossible de publier l’examen.' });
                 return;
               }
               setExTitle('');
-              setExQuestionPrompt('');
-              setExOptionA('');
-              setExOptionB('');
-              setFeedback({ ok: true, text: 'Nouvel examen publié.' });
+              setExModuleId('');
+              setExPassingScore(75);
+              setExMaxAttempts(0);
+              setExQuestionsDraft([
+                {
+                  prompt: '',
+                  questionType: 'single_choice',
+                  optionA: 'Option A',
+                  optionB: 'Option B',
+                  optionC: 'Option C',
+                  correctAnswer: 'Option A',
+                  explanation: '',
+                  points: 10,
+                },
+              ]);
+              setFeedback({ ok: true, text: 'Examen publié avec succès et synchronisé.' });
             }}
-            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs"
+            className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 text-xs"
           >
-            <select value={exCourseId} onChange={(e) => setExCourseId(e.target.value)} className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2">
-              {db.courses.map((c) => <option key={c.id} value={c.id}>{c.title}</option>)}
-            </select>
-            <input required value={exTitle} onChange={(e) => setExTitle(e.target.value)} placeholder="Titre de l’examen" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2" />
-            <input type="number" min={5} value={exDuration} onChange={(e) => setExDuration(Number(e.target.value))} placeholder="Durée (min)" className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono" />
-            <input required value={exQuestionPrompt} onChange={(e) => setExQuestionPrompt(e.target.value)} placeholder="Question #1" className="sm:col-span-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2" />
-            <div className="flex gap-2">
-              <input value={exOptionA} onChange={(e) => setExOptionA(e.target.value)} placeholder="Réponse correcte" className="flex-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2" />
-              <input value={exOptionB} onChange={(e) => setExOptionB(e.target.value)} placeholder="Autre choix" className="flex-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2" />
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Formation</label>
+                <select
+                  value={exCourseId}
+                  onChange={(e) => {
+                    setExCourseId(e.target.value);
+                    setExModuleId('');
+                  }}
+                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                >
+                  {db.courses.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Type d’examen</label>
+                <select
+                  value={exModuleId}
+                  onChange={(e) => setExModuleId(e.target.value)}
+                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                >
+                  <option value="">Examen Final de la formation</option>
+                  {db.modules
+                    .filter((m) => m.courseId === exCourseId)
+                    .sort((a, b) => a.sortOrder - b.sortOrder)
+                    .map((m, idx) => (
+                      <option key={m.id} value={m.id}>
+                        Chapitre {idx + 1} : {m.title}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Titre de l’examen</label>
+                <input
+                  required
+                  value={exTitle}
+                  onChange={(e) => setExTitle(e.target.value)}
+                  placeholder="Ex : Évaluation Chapitre 1"
+                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="block font-medium text-slate-600 mb-1">Seuil (min 75%)</label>
+                <input
+                  type="number"
+                  min={75}
+                  max={100}
+                  value={exPassingScore}
+                  onChange={(e) => setExPassingScore(Math.max(75, Number(e.target.value)))}
+                  className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-3 py-2 font-mono"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1">Durée (m)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={exDuration}
+                    onChange={(e) => setExDuration(Number(e.target.value))}
+                    className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-600 mb-1" title="0 = Illimité">
+                    Tentatives (0=∞)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={exMaxAttempts}
+                    onChange={(e) => setExMaxAttempts(Number(e.target.value))}
+                    className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-2 font-mono"
+                  />
+                </div>
+              </div>
             </div>
-            <button type="submit" className="rounded-lg bg-blue-700 py-2 font-semibold text-white">Créer examen</button>
+
+            <div className="space-y-3 border-t border-slate-100 dark:border-slate-800 pt-3">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  Questions ({exQuestionsDraft.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setExQuestionsDraft((prev) => [
+                      ...prev,
+                      {
+                        prompt: '',
+                        questionType: 'single_choice',
+                        optionA: 'Option A',
+                        optionB: 'Option B',
+                        optionC: 'Option C',
+                        correctAnswer: 'Option A',
+                        explanation: '',
+                        points: 10,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-slate-700 px-2.5 py-1 font-semibold hover:bg-slate-50"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Ajouter une question
+                </button>
+              </div>
+
+              {exQuestionsDraft.map((qd, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold">Question #{idx + 1}</span>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={qd.questionType}
+                        onChange={(e) => {
+                          const qt = e.target.value as 'single_choice' | 'true_false' | 'short_answer';
+                          setExQuestionsDraft((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? {
+                                    ...row,
+                                    questionType: qt,
+                                    correctAnswer: qt === 'true_false' ? 'Vrai' : row.optionA,
+                                  }
+                                : row
+                            )
+                          );
+                        }}
+                        className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1"
+                      >
+                        <option value="single_choice">QCM (Choix unique)</option>
+                        <option value="true_false">Vrai / Faux</option>
+                        <option value="short_answer">Réponse courte</option>
+                      </select>
+                      <input
+                        type="number"
+                        min={1}
+                        value={qd.points}
+                        onChange={(e) =>
+                          setExQuestionsDraft((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, points: Number(e.target.value) } : row
+                            )
+                          )
+                        }
+                        className="w-16 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 font-mono"
+                        title="Points"
+                      />
+                      {exQuestionsDraft.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExQuestionsDraft((prev) => prev.filter((_, i) => i !== idx))
+                          }
+                          className="text-rose-600 hover:underline"
+                        >
+                          Supprimer
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    required
+                    value={qd.prompt}
+                    onChange={(e) =>
+                      setExQuestionsDraft((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, prompt: e.target.value } : row
+                        )
+                      )
+                    }
+                    placeholder={`Énoncé de la question #${idx + 1}...`}
+                    className="w-full rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5"
+                  />
+                  {qd.questionType === 'single_choice' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                      <input
+                        value={qd.optionA}
+                        onChange={(e) =>
+                          setExQuestionsDraft((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, optionA: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="Option A"
+                        className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
+                      />
+                      <input
+                        value={qd.optionB}
+                        onChange={(e) =>
+                          setExQuestionsDraft((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, optionB: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="Option B"
+                        className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
+                      />
+                      <input
+                        value={qd.optionC}
+                        onChange={(e) =>
+                          setExQuestionsDraft((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, optionC: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="Option C (opt.)"
+                        className="rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5"
+                      />
+                      <input
+                        value={qd.correctAnswer}
+                        onChange={(e) =>
+                          setExQuestionsDraft((prev) =>
+                            prev.map((row, i) =>
+                              i === idx ? { ...row, correctAnswer: e.target.value } : row
+                            )
+                          )
+                        }
+                        placeholder="Bonne réponse exacte"
+                        className="rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-2 py-1.5"
+                      />
+                    </div>
+                  )}
+                  {qd.questionType !== 'single_choice' && (
+                    <input
+                      value={qd.correctAnswer}
+                      onChange={(e) =>
+                        setExQuestionsDraft((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, correctAnswer: e.target.value } : row
+                          )
+                        )
+                      }
+                      placeholder={
+                        qd.questionType === 'true_false' ? 'Vrai ou Faux' : 'Réponse exacte attendue'
+                      }
+                      className="w-full rounded border border-emerald-300 dark:border-emerald-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                    />
+                  )}
+                  <input
+                    value={qd.explanation}
+                    onChange={(e) =>
+                      setExQuestionsDraft((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, explanation: e.target.value } : row
+                        )
+                      )
+                    }
+                    placeholder="Explication pédagogique affichée après validation (optionnel)"
+                    className="w-full rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5"
+                  />
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="submit"
+              className="rounded-lg bg-blue-700 px-5 py-2 font-semibold text-white hover:bg-blue-800"
+            >
+              Publier l’examen
+            </button>
           </form>
 
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
             {db.exams.map((ex) => {
               const crs = db.courses.find((c) => c.id === ex.courseId);
+              const mod = ex.moduleId ? db.modules.find((m) => m.id === ex.moduleId) : undefined;
               return (
-                <div key={ex.id} className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3 text-sm">
+                <div
+                  key={ex.id}
+                  className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 pb-3 text-sm"
+                >
                   <div>
-                    <p className="font-semibold">{ex.title}</p>
-                    <p className="text-xs text-slate-500">{crs?.title} · {ex.questions.length} question(s) · {ex.durationMinutes} min</p>
+                    <p className="font-semibold">
+                      {ex.title}{' '}
+                      <span className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                        · {mod ? `Chapitre : ${mod.title}` : 'Examen Final'}
+                      </span>
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {crs?.title} · {ex.questions.length} question(s) ·{' '}
+                      {ex.durationMinutes > 0 ? `${ex.durationMinutes} min` : 'Temps libre'} ·{' '}
+                      {ex.maxAttempts <= 0 ? 'Tentatives illimitées' : `${ex.maxAttempts} tent. max`}
+                    </p>
                   </div>
-                  <span className="font-mono text-xs">Seuil {ex.passingScore}%</span>
+                  <span className="font-mono text-xs font-semibold">
+                    Seuil {Math.max(75, ex.passingScore)}%
+                  </span>
                 </div>
               );
             })}

@@ -172,18 +172,44 @@ export const PrintableCertificateModal: React.FC<{
 
         <div className="p-8 md:p-12 bg-white">
           <div className="border-4 border-double border-slate-900 p-8 md:p-10 relative">
-            <div className="flex items-center justify-between border-b border-slate-200 pb-6">
-              <div>
-                <p className="font-display text-2xl font-extrabold tracking-tight text-slate-900">
-                  {settings.institutionName} ({settings.shortName})
-                </p>
-                <p className="text-xs text-slate-500 mt-1">{settings.slogan}</p>
-                {coordsLine && (
-                  <p className="text-[11px] text-slate-500 mt-1">{coordsLine}</p>
-                )}
+            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-6">
+              <div className="flex items-start gap-4">
+                <svg
+                  width="52"
+                  height="52"
+                  viewBox="0 0 32 32"
+                  fill="none"
+                  aria-hidden="true"
+                  className="shrink-0"
+                >
+                  <rect width="32" height="32" rx="7" fill="#0F172A" />
+                  <rect x="2.5" y="2.5" width="27" height="27" rx="5" stroke="#1D4ED8" strokeWidth="1.5" />
+                  <text
+                    x="16"
+                    y="19.5"
+                    textAnchor="middle"
+                    fill="#F8FAFC"
+                    fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+                    fontWeight="800"
+                    fontSize="10.2"
+                    letterSpacing="0.3"
+                  >
+                    CPA
+                  </text>
+                  <rect x="7" y="23" width="18" height="2" rx="1" fill="#D97706" />
+                </svg>
+                <div>
+                  <p className="font-display text-2xl font-extrabold tracking-tight text-slate-900">
+                    {settings.institutionName} ({settings.shortName})
+                  </p>
+                  <p className="text-xs text-slate-500 mt-1">{settings.slogan}</p>
+                  {coordsLine && (
+                    <p className="text-[11px] text-slate-500 mt-1">{coordsLine}</p>
+                  )}
+                </div>
               </div>
               <div className="text-right">
-                <p className="text-xs text-slate-500">Numéro de certificat</p>
+                <p className="text-xs text-slate-500">Code unique du certificat</p>
                 <p className="font-mono text-sm font-bold text-slate-900">{certificate.certificateNumber}</p>
                 <p className="font-mono text-[11px] text-slate-500 mt-0.5">
                   Empreinte : {certificate.verificationHash}
@@ -193,14 +219,14 @@ export const PrintableCertificateModal: React.FC<{
 
             <div className="py-10 text-center space-y-4">
               <p className="text-xs font-semibold tracking-widest uppercase text-blue-700">
-                Certificat de Réussite Professionnelle
+                Certificat Officiel de Réussite Professionnelle
               </p>
               <p className="text-sm text-slate-600">Il est officiellement attesté que</p>
               <h2 className="font-display text-3xl md:text-4xl font-bold text-slate-900">
                 {certificate.studentFullName}
               </h2>
               <p className="text-sm text-slate-600 max-w-xl mx-auto">
-                a suivi avec succès et satisfait à l’ensemble des évaluations pédagogiques et pratiques de la formation
+                a suivi avec succès et satisfait à l’ensemble des chapitres et évaluations pédagogiques (seuil officiel ≥ 75%) de la formation
               </p>
               <p className="font-display text-xl md:text-2xl font-bold text-blue-800">
                 {certificate.courseTitle}
@@ -208,7 +234,9 @@ export const PrintableCertificateModal: React.FC<{
               <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-slate-600 pt-2">
                 <span>Durée : {certificate.durationLabel}</span>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono">Résultat final : {certificate.finalScore}%</span>
+                <span className="font-mono font-semibold text-slate-900">
+                  Score final : {certificate.finalScore}% (ADMIS)
+                </span>
                 <span aria-hidden="true">·</span>
                 <span>Délivré le : {new Date(certificate.issuedAt).toLocaleDateString('fr-FR')}</span>
                 <span aria-hidden="true">·</span>
@@ -219,18 +247,19 @@ export const PrintableCertificateModal: React.FC<{
             <div className="flex flex-col sm:flex-row items-center justify-between gap-6 border-t border-slate-200 pt-6">
               <div className="flex items-center gap-4">
                 <QrCodeCanvas value={verifyUrl} size={88} />
-                <div className="text-xs text-slate-500 max-w-[200px]">
-                  <p className="font-semibold text-slate-800">Vérification publique</p>
-                  <p className="mt-0.5">Scannez ce QR code ou saisissez l’identifiant sur le portail CPA.</p>
+                <div className="text-xs text-slate-500 max-w-[210px]">
+                  <p className="font-semibold text-slate-800">Vérification publique CPA</p>
+                  <p className="mt-0.5">Scannez ce QR code ou vérifiez le code unique sur le portail officiel du CPA.</p>
                 </div>
               </div>
               <div className="text-center sm:text-right">
                 <div className="h-10 border-b border-slate-400 w-56 mb-1.5 flex items-end justify-center sm:justify-end">
                   <span className="font-display italic text-sm text-slate-700 pb-1">
-                    Direction CPA
+                    Direction Académique CPA
                   </span>
                 </div>
                 <p className="text-xs font-semibold text-slate-900">{certificate.authorizedSignatory}</p>
+                <p className="text-[11px] text-slate-500">{settings.institutionName}</p>
               </div>
             </div>
           </div>

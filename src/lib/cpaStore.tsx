@@ -23,6 +23,7 @@ import type {
   DiscountCode,
   Enrollment,
   Exam,
+  ExamAttempt,
   FaqItem,
   InstallmentRecord,
   Instructor,
@@ -67,6 +68,13 @@ import {
   validateCourseForPublishing,
   validateCourseWorkflowTransition,
 } from './domainRules';
+import {
+  computeStudentCourseJourney,
+  evaluatePercentageStrict,
+  getEffectivePassingScore,
+  isFinalExam,
+  isUnlimitedAttempts,
+} from './pedagogicalEngine';
 import { sanitizeRichHtml, stripHtmlToText } from './htmlSanitizer';
 import {
   inferAssetTypeFromFile,
@@ -218,6 +226,12 @@ interface CpaContextValue {
   markNotificationRead: (notifId: string) => Promise<MutationResult>;
   // LMS & Exams
   markLessonComplete: (courseId: string, lessonId: string, completed: boolean) => Promise<MutationResult>;
+  trackReadingActivity: (input: {
+    courseId: string;
+    lessonId: string;
+    deltaMinutes: number;
+    eventType?: 'opened' | 'reading_heartbeat';
+  }) => Promise<MutationResult>;
   updateVideoProgress: (
     courseId: string,
     lessonId: string,
@@ -228,13 +242,24 @@ interface CpaContextValue {
   submitExamAttempt: (
     examId: string,
     courseId: string,
-    responses: Record<string, string[]>
-  ) => Promise<{ ok: boolean; error?: string }>;
+    responses: Record<string, string[]>,
+    startedAtIso?: string
+  ) => Promise<{
+    ok: boolean;
+    error?: string;
+    attempt?: ExamAttempt;
+    autoIssuedCertificate?: Certificate;
+  }>;
   gradeExamAttemptManual: (
     attemptId: string,
     questionPoints: Record<string, number>,
     questionComments: Record<string, string>,
     feedback: string
+  ) => Promise<MutationResult>;
+  overrideExamResultBySuperAdmin: (
+    attemptId: string,
+    newPercentage: number,
+    reason: string
   ) => Promise<MutationResult>;
   // Content & Contact
   submitContactMessage: (input: {
@@ -2362,10 +2387,185 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return { ok: true };
   };
 
+  const trackReadingActivity: CpaContextValue['trackReadingActivity'] = async ({
+    courseId,
+    lessonId,
+    deltaMinutes,
+    eventType = 'reading_heartbeat',
+  }) => {
+    if (!currentStudent) return { ok: false, error: 'Compte étudiant requis.' };
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+
+    const safeDelta = Math.max(0, Math.min(30, Math.round(deltaMinutes)));
+    const now = new Date().toISOString();
+    const existing = db.lessonProgress.find(
+      (p) => p.studentId === currentStudent.id && p.lessonId === lessonId
+    );
+    const nextMinutes = Math.max(0, (existing?.timeSpentMinutes ?? 0) + safeDelta);
+    const lesson = db.lessons.find((l) => l.id === lessonId);
+
+    setDb((prev) => {
+      const found = prev.lessonProgress.find(
+        (p) => p.studentId === currentStudent.id && p.lessonId === lessonId
+      );
+      if (found) {
+        return {
+          ...prev,
+          lessonProgress: prev.lessonProgress.map((p) =>
+            p.id === found.id ? { ...p, timeSpentMinutes: nextMinutes, updatedAt: now } : p
+          ),
+        };
+      }
+      return {
+        ...prev,
+        lessonProgress: [
+          ...prev.lessonProgress,
+          {
+            id: makeId('prog'),
+            studentId: currentStudent.id,
+            lessonId,
+            courseId,
+            isCompleted: false,
+            lastPositionSeconds: 0,
+            timeSpentMinutes: nextMinutes,
+            personalNotes: '',
+            updatedAt: now,
+          },
+        ],
+      };
+    });
+
+    if (!isBrowserOnline()) {
+      return { ok: true, queuedOffline: true };
+    }
+
+    const { error } = await client.from('lesson_progress').upsert(
+      {
+        student_id: currentStudent.id,
+        lesson_id: lessonId,
+        course_id: courseId,
+        time_spent_minutes: nextMinutes,
+        updated_at: now,
+      },
+      { onConflict: 'student_id,lesson_id' }
+    );
+    if (error) return { ok: false, error: parseSupabaseError(error).userMessage };
+
+    if (eventType === 'opened' || safeDelta > 0) {
+      await recordAuditRemote(
+        client,
+        eventType === 'opened' ? 'CHAPTER_OPENED' : 'READING_SESSION_RECORDED',
+        'lesson_progress',
+        lessonId,
+        {
+          studentId: currentStudent.id,
+          courseId,
+          lessonTitle: lesson?.title ?? lessonId,
+          deltaMinutes: safeDelta,
+          totalMinutes: nextMinutes,
+        }
+      );
+    }
+    return { ok: true };
+  };
+
+  const tryAutoIssueCertificateForFinalPass = async (
+    client: SupabaseClient,
+    studentId: string,
+    courseId: string,
+    finalScorePct: number
+  ): Promise<Certificate | undefined> => {
+    const existingCert = db.certificates.find(
+      (c) => c.studentId === studentId && c.courseId === courseId && c.status === 'valid'
+    );
+    if (existingCert) return existingCert;
+
+    const student = db.students.find((s) => s.id === studentId);
+    const course = db.courses.find((c) => c.id === courseId);
+    const enrollment = db.enrollments.find((e) => e.studentId === studentId && e.courseId === courseId);
+    if (!student || !course || !enrollment) return undefined;
+    if (!course.certificateAvailable || !enrollment.accessGranted) return undefined;
+
+    const netDue = Math.max(0, enrollment.totalDue - enrollment.discountAmount - enrollment.scholarshipAmount);
+    if (enrollment.totalPaid < netDue) return undefined;
+
+    const cert: Certificate = {
+      id: makeId('cert'),
+      certificateNumber: `CPA-CERT-${new Date().getFullYear()}-${Math.random()
+        .toString(36)
+        .slice(2, 8)
+        .toUpperCase()}`,
+      verificationHash: crypto.randomUUID().replace(/-/g, '').slice(0, 16).toUpperCase(),
+      studentId,
+      courseId,
+      studentFullName: `${student.firstName} ${student.lastName}`,
+      courseTitle: course.title,
+      durationLabel: course.durationLabel,
+      finalScore: finalScorePct,
+      issuedAt: new Date().toISOString().slice(0, 10),
+      authorizedSignatory: db.siteSettings.certificateSignatory,
+      issuanceMode: 'automatic',
+      issuedBy: currentUser?.email,
+      status: 'valid',
+    };
+
+    const { error: certErr } = await client.from('certificates').insert({
+      id: cert.id,
+      certificate_number: cert.certificateNumber,
+      verification_hash: cert.verificationHash,
+      student_id: cert.studentId,
+      course_id: cert.courseId,
+      student_full_name: cert.studentFullName,
+      course_title: cert.courseTitle,
+      duration_label: cert.durationLabel,
+      final_score: cert.finalScore,
+      issued_at: cert.issuedAt,
+      authorized_signatory: cert.authorizedSignatory,
+      issuance_mode: 'automatic',
+      issued_by: isUuid(currentUser?.id) ? currentUser?.id : null,
+      status: 'valid',
+    });
+    if (certErr) return undefined;
+
+    await client.from('enrollments').update({ status: 'Diplômé' }).eq('id', enrollment.id);
+    await client.from('students').update({ status: 'Diplômé' }).eq('id', studentId);
+
+    await Promise.all([
+      client.from('notifications').insert({
+        recipient_profile_id: isUuid(student.userId) ? student.userId : null,
+        recipient_role: 'student',
+        notif_type: 'certificate_issued',
+        title: `Certificat officiel généré (${cert.certificateNumber})`,
+        body: `Félicitations ! Vous êtes admis(e) à « ${course.title} » (${finalScorePct}%). Votre certificat est disponible en téléchargement.`,
+        channel: 'internal',
+        is_read: false,
+      }),
+      client.from('notifications').insert({
+        recipient_role: 'super_admin',
+        notif_type: 'certificate_issued',
+        title: `Certificat automatique délivré (${student.studentCode})`,
+        body: `${student.firstName} ${student.lastName} a réussi l'examen final de « ${course.title} » (${finalScorePct}%).`,
+        channel: 'internal',
+        is_read: false,
+      }),
+    ]);
+
+    await recordAuditRemote(client, 'CERTIFICATE_AUTO_ISSUED', 'certificates', cert.id, {
+      studentId,
+      courseId,
+      certificateNumber: cert.certificateNumber,
+      finalScore: finalScorePct,
+    });
+
+    return cert;
+  };
+
   const submitExamAttempt: CpaContextValue['submitExamAttempt'] = async (
     examId,
     courseId,
-    responses
+    responses,
+    startedAtIso
   ) => {
     if (!currentStudent) return { ok: false, error: 'Étudiant requis.' };
     const exam = db.exams.find((e) => e.id === examId);
@@ -2374,7 +2574,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const priorCount = db.examAttempts.filter(
       (a) => a.examId === examId && a.studentId === currentStudent.id
     ).length;
-    if (priorCount >= exam.maxAttempts) {
+    if (!isUnlimitedAttempts(exam.maxAttempts) && priorCount >= exam.maxAttempts) {
       return { ok: false, error: 'Nombre maximal de tentatives atteint.' };
     }
 
@@ -2393,7 +2593,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       student_id: currentStudent.id,
       course_id: courseId,
       attempt_number: priorCount + 1,
-      started_at: now,
+      started_at: startedAtIso || now,
       submitted_at: now,
       status: graded.requiresManualReview ? 'pending_review' : 'graded',
     });
@@ -2426,24 +2626,97 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
     if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
 
+    const attemptObj: ExamAttempt = {
+      id: attemptId,
+      examId,
+      studentId: currentStudent.id,
+      courseId,
+      attemptNumber: priorCount + 1,
+      startedAt: startedAtIso || now,
+      submittedAt: now,
+      status: graded.requiresManualReview ? 'pending_review' : 'graded',
+      answers: graded.answers,
+      scoreObtained: graded.scoreObtained,
+      scoreMax: graded.scoreMax,
+      percentage: graded.percentage,
+      passed: graded.passed,
+      gradedAt: graded.requiresManualReview ? undefined : now,
+    };
+
+    const threshold = getEffectivePassingScore(exam);
+    const finalExamFlag = isFinalExam(exam);
+
     await client.from('notifications').insert({
       recipient_profile_id: currentUser?.id ?? null,
       recipient_role: 'student',
       notif_type: 'result_published',
       title: graded.requiresManualReview
         ? `Examen soumis : ${exam.title}`
-        : `Résultat publié : ${exam.title} (${graded.percentage}%)`,
+        : `Résultat : ${exam.title} (${graded.percentage}%)`,
       body: graded.requiresManualReview
         ? 'Votre copie comporte des questions ouvertes en attente de correction par le formateur.'
         : graded.passed
-          ? 'Félicitations, examen validé.'
-          : 'Score insuffisant pour valider cet examen.',
+          ? finalExamFlag
+            ? `Félicitations ! Vous êtes admis(e) avec ${graded.percentage}%.`
+            : `Félicitations ! Vous avez réussi ce chapitre avec ${graded.percentage}%. Le chapitre suivant est débloqué.`
+          : `Score obtenu : ${graded.percentage}%. Le minimum requis est de ${threshold}%. Vous pouvez reprendre l'examen.`,
       channel: 'internal',
       is_read: false,
     });
 
+    await recordAuditRemote(
+      client,
+      graded.requiresManualReview
+        ? 'EXAM_SUBMITTED_PENDING_REVIEW'
+        : finalExamFlag
+          ? graded.passed
+            ? 'EXAM_FINAL_PASSED'
+            : 'EXAM_FINAL_FAILED'
+          : graded.passed
+            ? 'EXAM_CHAPTER_PASSED'
+            : 'EXAM_CHAPTER_FAILED',
+      'exam_attempts',
+      attemptId,
+      {
+        studentId: currentStudent.id,
+        courseId,
+        examId,
+        percentage: graded.percentage,
+        passed: graded.passed,
+      }
+    );
+
+    let autoIssuedCertificate: Certificate | undefined;
+    if (finalExamFlag && graded.passed) {
+      const course = db.courses.find((c) => c.id === courseId);
+      const enrollment = db.enrollments.find(
+        (e) => e.studentId === currentStudent.id && e.courseId === courseId
+      );
+      if (course) {
+        const journey = computeStudentCourseJourney({
+          course,
+          studentId: currentStudent.id,
+          modules: db.modules,
+          lessons: db.lessons,
+          progressRecords: db.lessonProgress,
+          exams: db.exams,
+          attempts: [...db.examAttempts, attemptObj],
+          certificates: db.certificates,
+          enrollment,
+        });
+        if (journey.canReceiveAutomaticCertificate) {
+          autoIssuedCertificate = await tryAutoIssueCertificateForFinalPass(
+            client,
+            currentStudent.id,
+            courseId,
+            graded.percentage
+          );
+        }
+      }
+    }
+
     await refreshAllData('exam-submitted');
-    return { ok: true };
+    return { ok: true, attempt: attemptObj, autoIssuedCertificate };
   };
 
   const gradeExamAttemptManual: CpaContextValue['gradeExamAttemptManual'] = async (
@@ -2466,8 +2739,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
     });
     const scoreObtained = updatedAnswers.reduce((s, a) => s + a.pointsAwarded, 0);
-    const percentage = attempt.scoreMax === 0 ? 0 : Math.round((scoreObtained / attempt.scoreMax) * 100);
-    const passed = percentage >= exam.passingScore;
+    const threshold = getEffectivePassingScore(exam);
+    const { percentage, passed } = evaluatePercentageStrict(
+      scoreObtained,
+      attempt.scoreMax,
+      threshold
+    );
 
     const client = getSupabaseClient();
     if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
@@ -2507,11 +2784,139 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
 
     await recordAuditRemote(client, 'EXAM_GRADED', 'exam_attempts', attemptId, {
+      studentId: attempt.studentId,
+      courseId: attempt.courseId,
       scoreObtained,
       percentage,
       passed,
     });
+
+    if (isFinalExam(exam) && passed) {
+      const course = db.courses.find((c) => c.id === attempt.courseId);
+      const enrollment = db.enrollments.find(
+        (e) => e.studentId === attempt.studentId && e.courseId === attempt.courseId
+      );
+      if (course) {
+        const updatedAttempt: ExamAttempt = {
+          ...attempt,
+          status: 'graded',
+          answers: updatedAnswers,
+          scoreObtained,
+          percentage,
+          passed,
+          gradedAt: now,
+        };
+        const journey = computeStudentCourseJourney({
+          course,
+          studentId: attempt.studentId,
+          modules: db.modules,
+          lessons: db.lessons,
+          progressRecords: db.lessonProgress,
+          exams: db.exams,
+          attempts: db.examAttempts.map((a) => (a.id === attemptId ? updatedAttempt : a)),
+          certificates: db.certificates,
+          enrollment,
+        });
+        if (journey.canReceiveAutomaticCertificate) {
+          await tryAutoIssueCertificateForFinalPass(
+            client,
+            attempt.studentId,
+            attempt.courseId,
+            percentage
+          );
+        }
+      }
+    }
+
     await refreshAllData('exam-graded');
+    return { ok: true };
+  };
+
+  const overrideExamResultBySuperAdmin: CpaContextValue['overrideExamResultBySuperAdmin'] = async (
+    attemptId,
+    newPercentage,
+    reason
+  ) => {
+    if (currentUser?.role !== 'super_admin') {
+      return { ok: false, error: 'Action réservée exclusivement au Super Administrateur.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 5) {
+      return { ok: false, error: 'Un motif justificatif détaillé est obligatoire.' };
+    }
+    const attempt = db.examAttempts.find((a) => a.id === attemptId);
+    const exam = attempt ? db.exams.find((e) => e.id === attempt.examId) : undefined;
+    if (!attempt || !exam) {
+      return { ok: false, error: 'Tentative ou examen introuvable.' };
+    }
+
+    const client = getSupabaseClient();
+    if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
+    if (!isBrowserOnline()) return { ok: false, error: 'Modification impossible hors ligne.' };
+
+    const safePct = Math.max(0, Math.min(100, Math.round(newPercentage * 100) / 100));
+    const threshold = getEffectivePassingScore(exam);
+    const passed = safePct + 1e-9 >= threshold;
+    const nextScoreObtained =
+      attempt.scoreMax > 0 ? Math.round((safePct / 100) * attempt.scoreMax * 100) / 100 : 0;
+    const now = new Date().toISOString();
+    const auditComment = `Modification SuperAdmin (${currentUser.email}) le ${new Date(
+      now
+    ).toLocaleDateString('fr-FR')} : ${attempt.percentage}% → ${safePct}% · Motif : ${cleanReason}`;
+
+    const { error: attErr } = await client
+      .from('exam_attempts')
+      .update({ status: 'graded' })
+      .eq('id', attemptId);
+    if (attErr) return { ok: false, error: parseSupabaseError(attErr).userMessage };
+
+    const { error: resErr } = await client.from('exam_results').upsert(
+      {
+        attempt_id: attemptId,
+        exam_id: attempt.examId,
+        student_id: attempt.studentId,
+        course_id: attempt.courseId,
+        score_obtained: nextScoreObtained,
+        score_max: attempt.scoreMax,
+        percentage: safePct,
+        passed,
+        instructor_feedback: auditComment,
+        graded_by: isUuid(currentUser.id) ? currentUser.id : null,
+        graded_at: now,
+      },
+      { onConflict: 'attempt_id' }
+    );
+    if (resErr) return { ok: false, error: parseSupabaseError(resErr).userMessage };
+
+    const student = db.students.find((s) => s.id === attempt.studentId);
+    if (student) {
+      await client.from('notifications').insert({
+        recipient_profile_id: isUuid(student.userId) ? student.userId : null,
+        recipient_role: 'student',
+        notif_type: 'result_published',
+        title: `Note révisée : ${exam.title} (${safePct}%)`,
+        body: `Votre résultat a été réévalué par la direction (${safePct}% · ${
+          passed ? 'Réussi' : 'Non réussi'
+        }).`,
+        channel: 'internal',
+        is_read: false,
+      });
+    }
+
+    await recordAuditRemote(client, 'EXAM_GRADE_OVERRIDDEN', 'exam_results', attemptId, {
+      adminId: currentUser.id,
+      adminEmail: currentUser.email,
+      studentId: attempt.studentId,
+      courseId: attempt.courseId,
+      examId: attempt.examId,
+      oldPercentage: attempt.percentage,
+      newPercentage: safePct,
+      passed,
+      reason: cleanReason,
+      modifiedAt: now,
+    });
+
+    await refreshAllData('exam-grade-overridden');
     return { ok: true };
   };
 
@@ -4493,10 +4898,12 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateStudentProfile,
         markNotificationRead,
         markLessonComplete,
+        trackReadingActivity,
         updateVideoProgress,
         saveLessonNotes,
         submitExamAttempt,
         gradeExamAttemptManual,
+        overrideExamResultBySuperAdmin,
         submitContactMessage,
         subscribeNewsletter,
         saveCourse,

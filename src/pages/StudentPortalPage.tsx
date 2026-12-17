@@ -1,15 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   Award,
   Bell,
   BookOpen,
   Calendar,
   CheckCircle2,
+  Clock,
   CreditCard,
   FileText,
   Heart,
   HelpCircle,
   LayoutDashboard,
+  Lock,
   Play,
   User,
 } from 'lucide-react';
@@ -21,16 +24,25 @@ import {
   computeStudentAttendanceRate,
   formatMoney,
 } from '../lib/domainRules';
+import {
+  buildAttemptCorrectionSummary,
+  computeStudentCourseJourney,
+  formatReadingDuration,
+  getEffectivePassingScore,
+  isFinalExam,
+} from '../lib/pedagogicalEngine';
 import { uploadAssetToBucket } from '../lib/storageService';
 import type { PaymentMethodCode } from '../types/cpa';
 import { getStatusTone, StatusText } from '../components/DesignSystem';
 import { PrintableCertificateModal, PrintableReceiptModal } from '../components/PrintableDocuments';
+import { AttemptCorrectionView } from '../components/AttemptCorrectionView';
 
 type StudentTab =
   | 'overview'
   | 'courses'
   | 'sessions'
   | 'exams'
+  | 'activity'
   | 'certificates'
   | 'payments'
   | 'favorites'
@@ -155,22 +167,81 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
     return db.installments.filter((inst) => enrIds.has(inst.enrollmentId));
   }, [db.installments, studentEnrollments]);
 
-  const overallProgress = useMemo(() => {
-    if (!currentStudent || studentEnrollments.length === 0) return 0;
-    const total = studentEnrollments.reduce((acc, enr) => {
-      const p = computeCourseProgress({
-        courseId: enr.courseId,
-        studentId: currentStudent.id,
-        modules: db.modules,
-        lessons: db.lessons,
-        progressRecords: db.lessonProgress,
-        exams: db.exams,
-        attempts: db.examAttempts,
-      });
-      return acc + p.percentage;
-    }, 0);
-    return Math.round(total / studentEnrollments.length);
-  }, [currentStudent, studentEnrollments, db.modules, db.lessons, db.lessonProgress, db.exams, db.examAttempts]);
+  const [selectedCorrectionAttemptId, setSelectedCorrectionAttemptId] = useState<string | null>(null);
+
+  const studentJourneys = useMemo(() => {
+    if (!currentStudent) return [];
+    return studentEnrollments
+      .map((enr) => {
+        const crs = db.courses.find((c) => c.id === enr.courseId);
+        if (!crs) return null;
+        return {
+          enrollment: enr,
+          journey: computeStudentCourseJourney({
+            course: crs,
+            studentId: currentStudent.id,
+            modules: db.modules,
+            lessons: db.lessons,
+            progressRecords: db.lessonProgress,
+            exams: db.exams,
+            attempts: db.examAttempts,
+            certificates: db.certificates,
+            enrollment: enr,
+          }),
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => Boolean(x));
+  }, [
+    currentStudent,
+    studentEnrollments,
+    db.courses,
+    db.modules,
+    db.lessons,
+    db.lessonProgress,
+    db.exams,
+    db.examAttempts,
+    db.certificates,
+  ]);
+
+  const studentAggregatedStats = useMemo(() => {
+    const totalChapters = studentJourneys.reduce((s, item) => s + item.journey.totalChapters, 0);
+    const validatedChapters = studentJourneys.reduce(
+      (s, item) => s + item.journey.validatedChapters,
+      0
+    );
+    const totalReadingMinutes = studentJourneys.reduce(
+      (s, item) => s + item.journey.totalReadingMinutes,
+      0
+    );
+    const graded = studentAttempts.filter((a) => a.status === 'graded');
+    const examAvg =
+      graded.length === 0
+        ? null
+        : Math.round((graded.reduce((s, a) => s + a.percentage, 0) / graded.length) * 10) / 10;
+    const bestExamScore =
+      graded.length === 0 ? null : Math.max(...graded.map((a) => a.percentage));
+    const passedExamsCount = graded.filter((a) => a.passed).length;
+
+    const overallPct =
+      studentJourneys.length === 0
+        ? 0
+        : Math.round(
+            studentJourneys.reduce((s, item) => s + item.journey.chapterCompletionPercent, 0) /
+              studentJourneys.length
+          );
+
+    return {
+      totalChapters,
+      validatedChapters,
+      totalReadingMinutes,
+      examAvg,
+      bestExamScore,
+      passedExamsCount,
+      overallPct,
+    };
+  }, [studentJourneys, studentAttempts]);
+
+  const overallProgress = studentAggregatedStats.overallPct;
 
   if (!currentUser || !currentStudent) {
     return (
@@ -249,10 +320,11 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
     : undefined;
 
   const tabs: { id: StudentTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: 'overview', label: 'Tableau de bord', icon: LayoutDashboard },
+    { id: 'overview', label: 'Mon espace d’apprentissage', icon: LayoutDashboard },
     { id: 'courses', label: 'Mes formations', icon: BookOpen },
     { id: 'sessions', label: 'Séances & Présences', icon: Calendar },
-    { id: 'exams', label: 'Examens & Notes', icon: FileText },
+    { id: 'exams', label: 'Examens, notes & corrections', icon: FileText },
+    { id: 'activity', label: 'Mon activité', icon: Activity },
     { id: 'certificates', label: 'Certificats', icon: Award },
     { id: 'payments', label: 'Paiements & Reçus', icon: CreditCard },
     { id: 'favorites', label: 'Favoris & Souhaits', icon: Heart },
@@ -316,26 +388,32 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
 
       {activeTab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs text-slate-500">Formations inscrites</p>
-              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                {studentEnrollments.length}
-              </p>
-            </div>
-            <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs text-slate-500">Progression générale</p>
+              <p className="text-xs text-slate-500">Progression globale</p>
               <p className="font-mono text-2xl font-bold text-blue-700 mt-1 tabular-nums">
                 {overallProgress}%
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5">
-              <p className="text-xs text-slate-500">Examens passés</p>
+              <p className="text-xs text-slate-500">Chapitres validés</p>
               <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
-                {studentAttempts.length}
+                {studentAggregatedStats.validatedChapters} / {studentAggregatedStats.totalChapters}
               </p>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Moyenne aux examens</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {studentAggregatedStats.examAvg !== null ? `${studentAggregatedStats.examAvg}%` : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Temps total de lecture</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {formatReadingDuration(studentAggregatedStats.totalReadingMinutes)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5 col-span-2 lg:col-span-1">
               <p className="text-xs text-slate-500">Certificats obtenus</p>
               <p className="font-mono text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
                 {studentCertificates.filter((c) => c.status === 'valid').length}
@@ -343,61 +421,190 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-              <h2 className="font-display text-lg font-bold text-slate-900">Mes formations en cours</h2>
-              {studentEnrollments.length === 0 ? (
-                <p className="text-sm text-slate-500">Aucune inscription pour le moment.</p>
-              ) : (
-                <div className="space-y-4">
-                  {studentEnrollments.map((enr) => {
-                    const course = db.courses.find((c) => c.id === enr.courseId);
-                    if (!course) return null;
-                    const prog = computeCourseProgress({
-                      courseId: course.id,
-                      studentId: currentStudent.id,
-                      modules: db.modules,
-                      lessons: db.lessons,
-                      progressRecords: db.lessonProgress,
-                      exams: db.exams,
-                      attempts: db.examAttempts,
-                    });
-                    return (
-                      <div key={enr.id} className="rounded-lg border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
-                          <h3 className="font-display text-sm font-bold text-slate-900">{course.title}</h3>
-                          <p className="text-xs text-slate-500">
-                            Statut : <StatusText status={enr.status} tone={getStatusTone(enr.status)} /> · Progression :{' '}
-                            <span className="font-mono font-semibold">{prog.percentage}%</span>
-                          </p>
-                        </div>
-                        {enr.accessGranted ? (
-                          <button
-                            type="button"
-                            onClick={() => onNavigate(`/lms/${course.slug}`)}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
-                          >
-                            <Play className="w-3.5 h-3.5" />
-                            Reprendre le cours
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setActiveTab('payments')}
-                            className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 whitespace-nowrap"
-                          >
-                            Régler / Valider l’accès
-                          </button>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+          {/* Tableau détaillé chapitre par chapitre par formation */}
+          {studentJourneys.length === 0 ? (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-500">
+              Aucune formation inscrite pour le moment.
             </div>
+          ) : (
+            studentJourneys.map(({ enrollment: enr, journey }) => (
+              <div
+                key={enr.id}
+                className="rounded-xl border border-slate-200 bg-white p-6 space-y-5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="font-display text-lg font-bold text-slate-900">
+                        {journey.course.title}
+                      </h2>
+                      <span
+                        className={`text-xs font-semibold ${
+                          journey.admissionLabel === 'Admis'
+                            ? 'text-emerald-700'
+                            : journey.admissionLabel === 'Ajourné / À reprendre'
+                              ? 'text-rose-700'
+                              : 'text-blue-700'
+                        }`}
+                      >
+                        · {journey.admissionLabel}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {journey.validatedChapters}/{journey.totalChapters} chapitres validés ({journey.chapterCompletionPercent}%) · Temps de lecture :{' '}
+                      <strong className="text-slate-700">
+                        {formatReadingDuration(journey.totalReadingMinutes)}
+                      </strong>
+                    </p>
+                  </div>
 
-            <div className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-              <h2 className="font-display text-lg font-bold text-slate-900">Dernières notifications</h2>
+                  {enr.accessGranted ? (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(`/lms/${journey.course.slug}`)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-800 whitespace-nowrap"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Ouvrir la formation
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('payments')}
+                      className="rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 whitespace-nowrap"
+                    >
+                      Régler / Valider l’accès
+                    </button>
+                  )}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-4">Chapitre</th>
+                        <th className="py-2 pr-4">Leçons</th>
+                        <th className="py-2 pr-4">Temps lecture</th>
+                        <th className="py-2 pr-4">Statut</th>
+                        <th className="py-2 pr-4">Score examen</th>
+                        <th className="py-2 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {journey.chapters.map((ch) => {
+                        const actionLabel = !ch.unlocked
+                          ? 'Verrouillé'
+                          : ch.status === 'Examen échoué'
+                            ? 'Reprendre l’examen'
+                            : ch.status === 'Examen à passer'
+                              ? 'Passer l’examen'
+                              : ch.status === 'En cours de lecture'
+                                ? 'Continuer'
+                                : ch.status === 'Chapitre validé'
+                                  ? 'Revoir'
+                                  : 'Lire';
+
+                        return (
+                          <tr key={ch.module.id}>
+                            <td className="py-3 pr-4 font-semibold text-slate-900">
+                              Chapitre {ch.chapterNumber} : {ch.module.title}
+                            </td>
+                            <td className="py-3 pr-4 font-mono text-slate-600">
+                              {ch.lessonsCompleted}/{ch.lessonsTotal}
+                            </td>
+                            <td className="py-3 pr-4 font-mono text-slate-600">
+                              {formatReadingDuration(ch.readingMinutes)}
+                            </td>
+                            <td className="py-3 pr-4">
+                              <span
+                                className={`font-semibold ${
+                                  ch.status === 'Chapitre validé'
+                                    ? 'text-emerald-700'
+                                    : ch.status === 'Examen échoué'
+                                      ? 'text-rose-700'
+                                      : ch.status === 'Chapitre verrouillé'
+                                        ? 'text-amber-700'
+                                        : 'text-blue-700'
+                                }`}
+                              >
+                                {ch.status}
+                              </span>
+                            </td>
+                            <td className="py-3 pr-4 font-mono text-slate-700">
+                              {ch.chapterExam
+                                ? ch.bestScore !== null
+                                  ? `${ch.bestScore}% (${ch.attemptsCount} tent.)`
+                                  : 'Non passé'
+                                : 'Sans examen'}
+                            </td>
+                            <td className="py-3 text-right">
+                              {enr.accessGranted && ch.unlocked ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onNavigate(`/lms/${journey.course.slug}`)}
+                                  className="font-semibold text-blue-700 hover:underline"
+                                >
+                                  {actionLabel}
+                                </button>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 text-slate-400">
+                                  <Lock className="w-3 h-3" /> Verrouillé
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {journey.finalExam && (
+                        <tr className="bg-slate-50/70">
+                          <td className="py-3 pr-4 font-bold text-slate-900">
+                            Examen Final : {journey.finalExam.title}
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-slate-500">
+                            Seuil {getEffectivePassingScore(journey.finalExam)}%
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-slate-500">—</td>
+                          <td className="py-3 pr-4 font-semibold text-slate-800">
+                            {journey.finalExamStatus}
+                          </td>
+                          <td className="py-3 pr-4 font-mono text-slate-700">
+                            {journey.finalExamBestScore !== null
+                              ? `${journey.finalExamBestScore}% (${journey.finalExamAttemptsCount} tent.)`
+                              : 'Non passé'}
+                          </td>
+                          <td className="py-3 text-right">
+                            {enr.accessGranted && journey.finalExamUnlocked ? (
+                              <button
+                                type="button"
+                                onClick={() => onNavigate(`/lms/${journey.course.slug}`)}
+                                className="font-semibold text-blue-700 hover:underline"
+                              >
+                                {journey.finalExamPassed
+                                  ? 'Consulter'
+                                  : journey.finalExamStatus === 'Échoué'
+                                    ? 'Reprendre'
+                                    : 'Passer'}
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-slate-400">
+                                <Lock className="w-3 h-3" /> Verrouillé
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))
+          )}
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">Dernières notifications</h2>
+            {studentNotifs.length === 0 ? (
+              <p className="text-xs text-slate-500">Aucune notification récente.</p>
+            ) : (
               <div className="divide-y divide-slate-100">
                 {studentNotifs.slice(0, 5).map((n) => (
                   <div key={n.id} className="py-3 text-xs space-y-1">
@@ -406,7 +613,7 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
                   </div>
                 ))}
               </div>
-            </div>
+            )}
           </div>
         </div>
       )}
@@ -618,74 +825,356 @@ export const StudentPortalPage: React.FC<{ onNavigate: (path: string) => void }>
       )}
 
       {activeTab === 'exams' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold text-slate-900">Résultats des examens</h2>
-          {studentAttempts.length === 0 ? (
-            <p className="text-sm text-slate-500">Aucun examen passé pour le moment.</p>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm text-left">
-                <thead>
-                  <tr className="border-b border-slate-200 text-xs text-slate-500">
-                    <th className="py-2.5 pr-4">Examen</th>
-                    <th className="py-2.5 pr-4">Tentative</th>
-                    <th className="py-2.5 pr-4">Statut</th>
-                    <th className="py-2.5 text-right">Note</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {studentAttempts.map((att) => {
-                    const ex = db.exams.find((e) => e.id === att.examId);
-                    return (
-                      <tr key={att.id}>
-                        <td className="py-3 pr-4 font-medium">{ex?.title ?? 'Examen'}</td>
-                        <td className="py-3 pr-4 font-mono text-xs">#{att.attemptNumber}</td>
-                        <td className="py-3 pr-4">
-                          <StatusText
-                            status={att.status === 'graded' ? (att.passed ? 'Réussi' : 'Échoué') : 'Correction en attente'}
-                            tone={att.status === 'graded' ? (att.passed ? 'success' : 'danger') : 'warning'}
-                          />
-                        </td>
-                        <td className="py-3 text-right font-mono tabular-nums">
-                          {att.scoreObtained}/{att.scoreMax} ({att.percentage}%)
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+        <div className="space-y-6">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Moyenne générale</p>
+              <p className="font-mono text-2xl font-bold text-blue-700 mt-1 tabular-nums">
+                {studentAggregatedStats.examAvg !== null ? `${studentAggregatedStats.examAvg}%` : '—'}
+              </p>
             </div>
-          )}
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Meilleur score</p>
+              <p className="font-mono text-2xl font-bold text-emerald-700 mt-1 tabular-nums">
+                {studentAggregatedStats.bestExamScore !== null
+                  ? `${studentAggregatedStats.bestExamScore}%`
+                  : '—'}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Examens réussis (≥ 75%)</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {studentAggregatedStats.passedExamsCount}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Tentatives enregistrées</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1 tabular-nums">
+                {studentAttempts.length}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Examens, notes &amp; corrections détaillées
+            </h2>
+            {studentAttempts.length === 0 ? (
+              <p className="text-sm text-slate-500">Aucun examen passé pour le moment.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead>
+                    <tr className="border-b border-slate-200 text-xs text-slate-500">
+                      <th className="py-2.5 pr-4">Formation / Examen</th>
+                      <th className="py-2.5 pr-4">Type</th>
+                      <th className="py-2.5 pr-4">Tentative</th>
+                      <th className="py-2.5 pr-4">Statut</th>
+                      <th className="py-2.5 pr-4 text-right">Note</th>
+                      <th className="py-2.5 text-right">Corrigé</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {studentAttempts
+                      .slice()
+                      .sort((a, b) =>
+                        (b.submittedAt || b.startedAt).localeCompare(a.submittedAt || a.startedAt)
+                      )
+                      .map((att) => {
+                        const ex = db.exams.find((e) => e.id === att.examId);
+                        const crs = db.courses.find((c) => c.id === att.courseId);
+                        const canReview =
+                          Boolean(ex && att.submittedAt) &&
+                          (ex?.resultsPublished !== false || att.status === 'graded');
+                        return (
+                          <tr key={att.id}>
+                            <td className="py-3 pr-4">
+                              <p className="font-semibold text-slate-900">{ex?.title ?? 'Examen'}</p>
+                              <p className="text-xs text-slate-500">{crs?.title}</p>
+                            </td>
+                            <td className="py-3 pr-4 text-xs text-slate-600">
+                              {ex && isFinalExam(ex) ? 'Examen Final' : 'Examen de chapitre'}
+                            </td>
+                            <td className="py-3 pr-4 font-mono text-xs">
+                              #{att.attemptNumber} ·{' '}
+                              {new Date(att.submittedAt || att.startedAt).toLocaleDateString('fr-FR')}
+                            </td>
+                            <td className="py-3 pr-4">
+                              <StatusText
+                                status={
+                                  att.status === 'graded'
+                                    ? att.passed
+                                      ? 'Réussi'
+                                      : 'Échoué'
+                                    : 'Correction en attente'
+                                }
+                                tone={
+                                  att.status === 'graded'
+                                    ? att.passed
+                                      ? 'success'
+                                      : 'danger'
+                                    : 'warning'
+                                }
+                              />
+                            </td>
+                            <td className="py-3 pr-4 text-right font-mono tabular-nums">
+                              {att.scoreObtained}/{att.scoreMax} ({att.percentage}%)
+                            </td>
+                            <td className="py-3 text-right">
+                              {canReview ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedCorrectionAttemptId(att.id)}
+                                  className="text-xs font-semibold text-blue-700 hover:underline"
+                                >
+                                  Voir la correction
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-400">En attente</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {selectedCorrectionAttemptId &&
+            (() => {
+              const targetAttempt = studentAttempts.find(
+                (a) => a.id === selectedCorrectionAttemptId && Boolean(a.submittedAt)
+              );
+              const targetExam = targetAttempt
+                ? db.exams.find((e) => e.id === targetAttempt.examId)
+                : undefined;
+              if (!targetAttempt || !targetExam) return null;
+              const summary = buildAttemptCorrectionSummary(targetExam, targetAttempt);
+              return (
+                <AttemptCorrectionView
+                  summary={summary}
+                  onClose={() => setSelectedCorrectionAttemptId(null)}
+                />
+              );
+            })()}
+        </div>
+      )}
+
+      {activeTab === 'activity' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500 flex items-center gap-1.5">
+                <Clock className="w-4 h-4 text-blue-700" />
+                Temps total de lecture active
+              </p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1">
+                {formatReadingDuration(studentAggregatedStats.totalReadingMinutes)}
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Leçons suivies / complétées</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1">
+                {
+                  db.lessonProgress.filter(
+                    (p) => p.studentId === currentStudent.id && p.isCompleted
+                  ).length
+                }
+              </p>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-5">
+              <p className="text-xs text-slate-500">Évaluations soumises</p>
+              <p className="font-mono text-2xl font-bold text-slate-900 mt-1">
+                {studentAttempts.length}
+              </p>
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Temps de lecture par chapitre
+            </h2>
+            {studentJourneys.length === 0 ? (
+              <p className="text-sm text-slate-500">Aucune activité de lecture enregistrée.</p>
+            ) : (
+              <div className="space-y-4">
+                {studentJourneys.map(({ journey }) => (
+                  <div key={journey.course.id} className="space-y-2">
+                    <p className="text-xs font-bold text-slate-800">
+                      {journey.course.title} — Total :{' '}
+                      {formatReadingDuration(journey.totalReadingMinutes)}
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {journey.chapters.map((ch) => (
+                        <div
+                          key={ch.module.id}
+                          className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">
+                              Ch. {ch.chapterNumber} · {ch.module.title}
+                            </p>
+                            <p className="text-[11px] text-slate-500">{ch.status}</p>
+                          </div>
+                          <span className="font-mono font-bold text-blue-700 shrink-0">
+                            {formatReadingDuration(ch.readingMinutes)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Journal détaillé d’apprentissage
+            </h2>
+            {(() => {
+              const myProgressLogs = db.lessonProgress
+                .filter((p) => p.studentId === currentStudent.id)
+                .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+
+              if (myProgressLogs.length === 0 && studentAttempts.length === 0) {
+                return (
+                  <p className="text-sm text-slate-500">
+                    Aucune session enregistrée pour l’instant.
+                  </p>
+                );
+              }
+
+              return (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs text-left">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-slate-500">
+                        <th className="py-2 pr-4">Dernière activité</th>
+                        <th className="py-2 pr-4">Formation</th>
+                        <th className="py-2 pr-4">Leçon</th>
+                        <th className="py-2 pr-4">Temps actif</th>
+                        <th className="py-2">Statut</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {myProgressLogs.map((lp) => {
+                        const crs = db.courses.find((c) => c.id === lp.courseId);
+                        const les = db.lessons.find((l) => l.id === lp.lessonId);
+                        return (
+                          <tr key={lp.id}>
+                            <td className="py-2.5 pr-4 font-mono text-slate-500">
+                              {lp.updatedAt
+                                ? new Date(lp.updatedAt).toLocaleString('fr-FR')
+                                : '—'}
+                            </td>
+                            <td className="py-2.5 pr-4 font-medium text-slate-900">
+                              {crs?.title || 'Formation'}
+                            </td>
+                            <td className="py-2.5 pr-4 text-slate-700">
+                              {les?.title || 'Leçon'}
+                            </td>
+                            <td className="py-2.5 pr-4 font-mono font-semibold text-blue-700">
+                              {formatReadingDuration(lp.timeSpentMinutes)}
+                            </td>
+                            <td className="py-2.5">
+                              <StatusText
+                                status={lp.isCompleted ? 'Terminée' : 'En lecture'}
+                                tone={lp.isCompleted ? 'success' : 'warning'}
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })()}
+          </div>
         </div>
       )}
 
       {activeTab === 'certificates' && (
-        <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="font-display text-lg font-bold text-slate-900">Mes certificats obtenus</h2>
-          {studentCertificates.length === 0 ? (
-            <p className="text-sm text-slate-500">
-              Aucun certificat délivré pour l’instant. Complétez 100 % de vos modules et réussissez vos examens pour obtenir votre diplôme.
-            </p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {studentCertificates.map((cert) => (
-                <div key={cert.id} className="rounded-lg border border-slate-200 p-5 flex items-center justify-between gap-4">
-                  <div>
-                    <p className="font-mono text-xs text-blue-700 font-semibold">{cert.certificateNumber}</p>
-                    <h3 className="font-display text-base font-bold text-slate-900 mt-1">{cert.courseTitle}</h3>
-                    <p className="text-xs text-slate-500 mt-1">
-                      Délivré le {cert.issuedAt} · Score : {cert.finalScore}%
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCertModalId(cert.id)}
-                    className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+        <div className="space-y-6">
+          <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-4">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Mes certificats obtenus
+            </h2>
+            {studentCertificates.length === 0 ? (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 flex items-start gap-2.5">
+                <Lock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <p>
+                  Vous devez réussir l’examen final avec au moins 75% et valider tous les chapitres pour obtenir votre certificat.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {studentCertificates.map((cert) => (
+                  <div
+                    key={cert.id}
+                    className="rounded-lg border border-slate-200 p-5 flex items-center justify-between gap-4"
                   >
-                    Ouvrir / PDF
-                  </button>
-                </div>
-              ))}
+                    <div>
+                      <p className="font-mono text-xs text-blue-700 font-semibold">
+                        {cert.certificateNumber} · ADMIS
+                      </p>
+                      <h3 className="font-display text-base font-bold text-slate-900 mt-1">
+                        {cert.courseTitle}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        Délivré le {new Date(cert.issuedAt).toLocaleDateString('fr-FR')} · Score final :{' '}
+                        {cert.finalScore}%
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCertModalId(cert.id)}
+                      className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 whitespace-nowrap"
+                    >
+                      Ouvrir / PDF
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {studentJourneys.some((item) => !item.journey.certificate) && (
+            <div className="rounded-xl border border-slate-200 bg-white p-6 space-y-3">
+              <h3 className="font-display text-base font-bold text-slate-900">
+                Suivi d’éligibilité au certificat par formation
+              </h3>
+              <div className="space-y-3">
+                {studentJourneys
+                  .filter((item) => !item.journey.certificate)
+                  .map(({ journey }) => (
+                    <div
+                      key={journey.course.id}
+                      className="rounded-lg border border-slate-200 bg-slate-50 p-4 flex flex-wrap items-center justify-between gap-4 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <p className="font-bold text-slate-900">{journey.course.title}</p>
+                        <p className="text-slate-600">
+                          Vous devez réussir l’examen final avec au moins 75% et valider tous les chapitres pour obtenir votre certificat.
+                        </p>
+                        <p className="font-mono text-slate-500">
+                          Chapitres validés : {journey.validatedChapters}/{journey.totalChapters} ·
+                          Examen final : {journey.finalExamStatus}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate(`/lms/${journey.course.slug}`)}
+                        className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 font-semibold text-slate-800 hover:bg-slate-100"
+                      >
+                        Continuer la formation
+                      </button>
+                    </div>
+                  ))}
+              </div>
             </div>
           )}
         </div>
