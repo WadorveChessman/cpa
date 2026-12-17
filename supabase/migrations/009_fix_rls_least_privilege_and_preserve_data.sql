@@ -57,9 +57,19 @@ END $$;
 -- 2. ASSURER LA COMPATIBILITÉ DES COLONNES 005 / 006 / 008 SANS PERTE DE DONNÉES
 -- ----------------------------------------------------------------------------
 ALTER TABLE public.courses
+  DROP CONSTRAINT IF EXISTS courses_status_check;
+
+ALTER TABLE public.courses
+  ADD CONSTRAINT courses_status_check
+  CHECK (status IN ('draft', 'preparing', 'in_review', 'approved', 'published', 'suspended', 'archived'));
+
+ALTER TABLE public.courses
   ADD COLUMN IF NOT EXISTS syllabus_outline TEXT,
   ADD COLUMN IF NOT EXISTS thumbnail_url TEXT,
   ADD COLUMN IF NOT EXISTS primary_instructor_id UUID REFERENCES public.instructors(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS reviewed_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
+  ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS approved_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS published_at TIMESTAMPTZ,
@@ -68,7 +78,7 @@ ALTER TABLE public.courses
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 ALTER TABLE public.course_modules
-  ADD COLUMN IF NOT EXISTS objectives JSONB NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS objectives TEXT[] NOT NULL DEFAULT '{}',
   ADD COLUMN IF NOT EXISTS cover_image_url TEXT,
   ADD COLUMN IF NOT EXISTS estimated_minutes INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS prerequisite_module_id UUID REFERENCES public.course_modules(id) ON DELETE SET NULL,
@@ -77,6 +87,7 @@ ALTER TABLE public.course_modules
 
 ALTER TABLE public.lessons
   ADD COLUMN IF NOT EXISTS description TEXT,
+  ADD COLUMN IF NOT EXISTS html_content TEXT,
   ADD COLUMN IF NOT EXISTS video_provider TEXT,
   ADD COLUMN IF NOT EXISTS video_storage_path TEXT,
   ADD COLUMN IF NOT EXISTS video_sources JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -94,6 +105,22 @@ ALTER TABLE public.lesson_resources
   ADD COLUMN IF NOT EXISTS file_size_kb INTEGER,
   ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
+ALTER TABLE public.enrollments
+  ADD COLUMN IF NOT EXISTS chosen_modality TEXT,
+  ADD COLUMN IF NOT EXISTS price_snapshot_normal NUMERIC(12,2),
+  ADD COLUMN IF NOT EXISTS price_snapshot_promo NUMERIC(12,2),
+  ADD COLUMN IF NOT EXISTS registration_fee_snapshot NUMERIC(12,2),
+  ADD COLUMN IF NOT EXISTS currency_snapshot TEXT NOT NULL DEFAULT 'HTG',
+  ADD COLUMN IF NOT EXISTS discount_code TEXT;
+
+DO $$
+BEGIN
+  IF to_regclass('public.course_sessions') IS NOT NULL THEN
+    ALTER TABLE public.enrollments
+      ADD COLUMN IF NOT EXISTS session_id UUID REFERENCES public.course_sessions(id) ON DELETE SET NULL;
+  END IF;
+END $$;
+
 -- ----------------------------------------------------------------------------
 -- 3. DROITS D'ACCÈS POSTGRESQL (GRANT / DEFAULT PRIVILEGES)
 -- ----------------------------------------------------------------------------
@@ -103,9 +130,15 @@ GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
 
 GRANT INSERT ON public.support_messages TO anon;
-GRANT INSERT ON public.newsletter_subscribers TO anon;
 GRANT INSERT ON public.certificate_verifications TO anon;
 GRANT INSERT ON public.auth_security_events TO anon;
+
+DO $$
+BEGIN
+  IF to_regclass('public.newsletter_subscribers') IS NOT NULL THEN
+    EXECUTE 'GRANT INSERT ON public.newsletter_subscribers TO anon;';
+  END IF;
+END $$;
 
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO anon, authenticated;
 
@@ -117,6 +150,23 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO an
 -- 4. FONCTIONS SECURITY DEFINER SANS RÉCURSION (42P17) & TRIGGERS MÉTIER
 -- ----------------------------------------------------------------------------
 
+-- Nettoyer d'abord les anciennes politiques RLS du schéma public pour éviter
+-- toute dépendance lors de la mise à jour des fonctions SECURITY DEFINER.
+DO $$
+DECLARE
+  t RECORD;
+  pol RECORD;
+BEGIN
+  FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', t.tablename);
+    FOR pol IN
+      SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = t.tablename
+    LOOP
+      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I;', pol.policyname, t.tablename);
+    END LOOP;
+  END LOOP;
+END $$;
+
 CREATE OR REPLACE FUNCTION public.current_user_role()
 RETURNS TEXT AS $$
   SELECT role_slug
@@ -125,36 +175,53 @@ RETURNS TEXT AS $$
   LIMIT 1;
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
-CREATE OR REPLACE FUNCTION public.has_permission(p_perm TEXT)
+CREATE OR REPLACE FUNCTION public.has_permission(perm_code TEXT)
 RETURNS BOOLEAN AS $$
-  SELECT EXISTS (
+DECLARE
+  u_role TEXT;
+BEGIN
+  SELECT role_slug INTO u_role
+  FROM public.profiles
+  WHERE id = auth.uid() AND is_active = TRUE
+  LIMIT 1;
+
+  IF u_role IS NULL THEN
+    RETURN FALSE;
+  END IF;
+
+  IF u_role = 'super_admin' THEN
+    RETURN TRUE;
+  END IF;
+
+  RETURN EXISTS (
     SELECT 1
-    FROM public.profiles pr
-    JOIN public.role_permissions rp ON rp.role_slug = pr.role_slug
-    WHERE pr.id = auth.uid()
-      AND pr.is_active = TRUE
-      AND (pr.role_slug = 'super_admin' OR rp.permission_code = p_perm)
+    FROM public.role_permissions rp
+    JOIN public.roles r ON r.id = rp.role_id
+    JOIN public.permissions p ON p.id = rp.permission_id
+    WHERE r.slug = u_role
+      AND p.code = perm_code
   );
-$$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
+END;
+$$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public;
 
 CREATE OR REPLACE FUNCTION public.current_student_id()
 RETURNS UUID AS $$
   SELECT id FROM public.students WHERE profile_id = auth.uid() LIMIT 1;
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
-CREATE OR REPLACE FUNCTION public.is_instructor_for_course(p_course_id UUID)
+CREATE OR REPLACE FUNCTION public.is_instructor_for_course(target_course_id UUID)
 RETURNS BOOLEAN AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.courses c
-    WHERE c.id = p_course_id
+    WHERE c.id = target_course_id
       AND c.created_by = auth.uid()
   )
   OR EXISTS (
     SELECT 1
     FROM public.instructors i
-    LEFT JOIN public.instructor_courses ic ON ic.instructor_id = i.id AND ic.course_id = p_course_id
-    LEFT JOIN public.courses c ON c.id = p_course_id AND c.primary_instructor_id = i.id
+    LEFT JOIN public.instructor_courses ic ON ic.instructor_id = i.id AND ic.course_id = target_course_id
+    LEFT JOIN public.courses c ON c.id = target_course_id AND c.primary_instructor_id = i.id
     WHERE i.profile_id = auth.uid()
       AND (ic.course_id IS NOT NULL OR c.id IS NOT NULL)
   )
@@ -167,27 +234,27 @@ RETURNS BOOLEAN AS $$
       JOIN public.instructor_sessions ins ON ins.instructor_id = i.id
       JOIN public.course_sessions cs ON cs.id = ins.session_id
       WHERE i.profile_id = auth.uid()
-        AND cs.course_id = p_course_id
+        AND cs.course_id = target_course_id
     )
   );
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
-CREATE OR REPLACE FUNCTION public.is_instructor_for_student(p_student_id UUID)
+CREATE OR REPLACE FUNCTION public.is_instructor_for_student(target_student_id UUID)
 RETURNS BOOLEAN AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.enrollments e
-    WHERE e.student_id = p_student_id
+    WHERE e.student_id = target_student_id
       AND public.is_instructor_for_course(e.course_id)
   );
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
 
-CREATE OR REPLACE FUNCTION public.is_student_enrolled_active(p_course_id UUID)
+CREATE OR REPLACE FUNCTION public.is_student_enrolled_active(target_course_id UUID)
 RETURNS BOOLEAN AS $$
   SELECT EXISTS (
     SELECT 1
     FROM public.enrollments e
-    WHERE e.course_id = p_course_id
+    WHERE e.course_id = target_course_id
       AND e.student_id = public.current_student_id()
       AND e.status IN ('Inscrit', 'Actif', 'Diplômé')
       AND (
@@ -200,10 +267,9 @@ RETURNS BOOLEAN AS $$
     AND EXISTS (
       SELECT 1
       FROM public.learning_entitlements le
-      WHERE le.course_id = p_course_id
+      WHERE le.course_id = target_course_id
         AND le.student_id = public.current_student_id()
         AND le.is_active = TRUE
-        AND (le.expires_at IS NULL OR le.expires_at > NOW())
     )
   );
 $$ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public;
@@ -221,9 +287,9 @@ BEGIN
     LIMIT 1;
 
     IF v_inst_id IS NOT NULL THEN
-      INSERT INTO public.instructor_courses (instructor_id, course_id, assigned_by)
-      VALUES (v_inst_id, NEW.id, auth.uid())
-      ON CONFLICT DO NOTHING;
+      INSERT INTO public.instructor_courses (instructor_id, course_id, is_lead)
+      VALUES (v_inst_id, NEW.id, TRUE)
+      ON CONFLICT (instructor_id, course_id) DO NOTHING;
     END IF;
   END IF;
   RETURN NEW;
@@ -384,11 +450,16 @@ BEGIN
 
   IF v_is_free AND to_regclass('public.learning_entitlements') IS NOT NULL THEN
     INSERT INTO public.learning_entitlements (
-      enrollment_id, student_id, course_id, is_active, granted_at, reason
+      enrollment_id, student_id, course_id, session_id, modality_code,
+      is_active, granted_at, granted_reason
     ) VALUES (
-      v_enrollment_id, v_student_id, p_course_id, TRUE, NOW(), 'Inscription gratuite validée automatiquement'
+      v_enrollment_id, v_student_id, p_course_id, p_session_id, p_chosen_modality,
+      TRUE, NOW(), 'Inscription gratuite validée automatiquement'
     )
-    ON CONFLICT (enrollment_id) DO UPDATE SET is_active = TRUE, revoked_at = NULL;
+    ON CONFLICT (enrollment_id) DO UPDATE SET
+      is_active = TRUE,
+      revoked_at = NULL,
+      granted_reason = EXCLUDED.granted_reason;
   END IF;
 
   INSERT INTO public.notifications (
@@ -408,51 +479,59 @@ $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 GRANT EXECUTE ON FUNCTION public.enroll_student_in_course(UUID, TEXT, TEXT, TEXT, UUID) TO authenticated;
 
--- Garantir aussi les fonctions de profil/confirmation issues de 008
+-- Garantir aussi les fonctions de profil/confirmation issues de 008 (signature JSONB conservée)
 CREATE OR REPLACE FUNCTION public.ensure_own_profile()
-RETURNS public.profiles AS $$
+RETURNS JSONB AS $$
 DECLARE
   v_uid UUID := auth.uid();
-  v_auth RECORD;
-  v_profile public.profiles;
-  v_role TEXT;
+  v_user auth.users%ROWTYPE;
+  v_email TEXT;
+  v_role TEXT := 'student';
+  v_first_name TEXT;
+  v_last_name TEXT;
 BEGIN
   IF v_uid IS NULL THEN
-    RAISE EXCEPTION 'Authentification requise';
+    RETURN jsonb_build_object('ok', FALSE, 'error', 'Non authentifié.');
   END IF;
 
-  SELECT * INTO v_profile FROM public.profiles WHERE id = v_uid;
-  IF FOUND THEN
-    RETURN v_profile;
+  SELECT * INTO v_user FROM auth.users WHERE id = v_uid;
+  IF v_user.id IS NULL THEN
+    RETURN jsonb_build_object('ok', FALSE, 'error', 'Utilisateur Auth introuvable.');
   END IF;
 
-  SELECT id, email, raw_user_meta_data INTO v_auth
-  FROM auth.users WHERE id = v_uid;
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Compte Auth introuvable';
-  END IF;
+  v_email := LOWER(TRIM(COALESCE(v_user.email, '')));
+  v_first_name := COALESCE(NULLIF(TRIM(v_user.raw_user_meta_data->>'first_name'), ''), SPLIT_PART(v_email, '@', 1));
+  v_last_name := COALESCE(NULLIF(TRIM(v_user.raw_user_meta_data->>'last_name'), ''), 'CPA');
 
-  v_role := COALESCE(NULLIF(TRIM(v_auth.raw_user_meta_data->>'role_slug'), ''), 'student');
-  IF v_role NOT IN ('student', 'instructor', 'admin', 'super_admin') THEN
-    v_role := 'student';
+  IF EXISTS (SELECT 1 FROM public.instructors WHERE profile_id = v_uid OR LOWER(email) = v_email) THEN
+    v_role := 'instructor';
+  ELSIF LOWER(TRIM(COALESCE(v_user.raw_user_meta_data->>'role_slug', ''))) = 'instructor' THEN
+    v_role := 'instructor';
   END IF;
 
   INSERT INTO public.profiles (
     id, email, first_name, last_name, phone, role_slug, is_active, mfa_enabled
   ) VALUES (
-    v_auth.id,
-    LOWER(COALESCE(v_auth.email, '')),
-    COALESCE(NULLIF(TRIM(v_auth.raw_user_meta_data->>'first_name'), ''), 'Utilisateur'),
-    COALESCE(NULLIF(TRIM(v_auth.raw_user_meta_data->>'last_name'), ''), 'CPA'),
-    NULLIF(TRIM(v_auth.raw_user_meta_data->>'phone'), ''),
+    v_uid,
+    v_email,
+    v_first_name,
+    v_last_name,
+    NULLIF(TRIM(v_user.raw_user_meta_data->>'phone'), ''),
     v_role,
     TRUE,
     FALSE
   )
   ON CONFLICT (id) DO NOTHING;
 
-  SELECT * INTO v_profile FROM public.profiles WHERE id = v_uid;
-  RETURN v_profile;
+  UPDATE public.instructors
+  SET profile_id = v_uid
+  WHERE LOWER(email) = v_email AND profile_id IS NULL;
+
+  UPDATE public.students
+  SET profile_id = v_uid
+  WHERE LOWER(email) = v_email AND profile_id IS NULL;
+
+  RETURN jsonb_build_object('ok', TRUE);
 END;
 $$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, auth;
 
@@ -465,22 +544,8 @@ GRANT EXECUTE ON FUNCTION public.is_instructor_for_student(UUID) TO anon, authen
 GRANT EXECUTE ON FUNCTION public.is_student_enrolled_active(UUID) TO anon, authenticated;
 
 -- ----------------------------------------------------------------------------
--- 5. RÉINITIALISATION PROPRE DES POLITIQUES RLS (TOUTES LES 46 TABLES)
+-- 5. CRÉATION DES POLITIQUES RLS (TOUTES LES 46 TABLES — MOINDRE PRIVILÈGE)
 -- ----------------------------------------------------------------------------
-DO $$
-DECLARE
-  t RECORD;
-  pol RECORD;
-BEGIN
-  FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
-    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY;', t.tablename);
-    FOR pol IN
-      SELECT policyname FROM pg_policies WHERE schemaname = 'public' AND tablename = t.tablename
-    LOOP
-      EXECUTE format('DROP POLICY IF EXISTS %I ON public.%I;', pol.policyname, t.tablename);
-    END LOOP;
-  END LOOP;
-END $$;
 
 -- --- ROLES / PERMISSIONS / PROFILES ---
 CREATE POLICY "roles_public_read" ON public.roles
@@ -1072,7 +1137,7 @@ CREATE POLICY "support_messages_insert_any" ON public.support_messages
   FOR INSERT WITH CHECK (TRUE);
 CREATE POLICY "support_messages_select_scoped" ON public.support_messages
   FOR SELECT USING (
-    student_id = public.current_student_id()
+    sender_profile_id = auth.uid()
     OR public.current_user_role() = 'super_admin'
     OR public.has_permission('content.manage')
   );
