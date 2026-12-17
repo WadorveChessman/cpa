@@ -502,6 +502,7 @@ export function mapLessonRow(row: DbRow, resources: Lesson['resources'] = []): L
     isFreePreview: bool(row.is_free_preview, false),
     isPublished: bool(row.is_published, true),
     status: (optStr(row.status) as Lesson['status']) ?? 'published',
+    updatedAt: optStr(row.updated_at),
     resources,
   };
 }

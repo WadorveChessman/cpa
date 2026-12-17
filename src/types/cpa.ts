@@ -171,6 +171,7 @@ export interface Lesson {
   isFreePreview: boolean;
   isPublished: boolean;
   status?: 'draft' | 'published';
+  updatedAt?: string;
   resources: LessonResource[];
 }
 

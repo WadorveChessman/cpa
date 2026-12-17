@@ -357,13 +357,14 @@ export const SupabaseDiagnosticPanel: React.FC<SupabaseDiagnosticPanelProps> = (
                   Actions recommandées dans Supabase SQL Editor :
                 </p>
                 <p className="leading-relaxed">
-                  Exécutez les scripts idempotents{' '}
-                  <code className="font-mono font-semibold">supabase/migrations/005_centralize_sync_and_rls.sql</code>{' '}
-                  puis <code className="font-mono font-semibold">supabase/migrations/006_lms_platform_9_upgrade.sql</code>{' '}
-                  pour corriger les droits GRANT / RLS et les buckets Storage. Pour nettoyer les données de test en
-                  préservant votre Super Admin, exécutez d’abord l’audit{' '}
-                  <code className="font-mono font-semibold">supabase/diagnostics/002_audit_v10_inventory.sql</code>{' '}
-                  puis <code className="font-mono font-semibold">supabase/migrations/007_cleanup_demo_data_preserve_super_admin.sql</code>.
+                  Exécutez le script idempotent et non destructif{' '}
+                  <code className="font-mono font-semibold">
+                    supabase/migrations/009_fix_rls_least_privilege_and_preserve_data.sql
+                  </code>{' '}
+                  dans Supabase SQL Editor (après{' '}
+                  <code className="font-mono font-semibold">005</code> et{' '}
+                  <code className="font-mono font-semibold">006</code> si elles n’ont pas encore été jouées) pour
+                  réparer les droits GRANT / RLS et les buckets Storage tout en préservant 100 % des données existantes.
                 </p>
               </div>
             )}

@@ -1,12 +1,17 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  Clock,
   Eye,
   FileText,
   GripVertical,
+  Loader2,
   Plus,
+  RotateCcw,
+  Save,
   Send,
   Trash2,
   Upload,
@@ -91,9 +96,22 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
   const [editingModTitle, setEditingModTitle] = useState('');
   const [editingModDesc, setEditingModDesc] = useState('');
   const [editingModPrereq, setEditingModPrereq] = useState('');
+  const [editingModMinutes, setEditingModMinutes] = useState<number>(0);
   const [editingModPublished, setEditingModPublished] = useState(true);
 
-  // Formulaire leçon active / nouvelle leçon
+  // Formulaire leçon active / nouvelle leçon + sauvegarde intelligente
+  type SaveStatus = 'idle' | 'dirty' | 'saving' | 'saved' | 'error';
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [saveErrorMsg, setSaveErrorMsg] = useState<string>('');
+  const [recoveryCandidate, setRecoveryCandidate] = useState<{
+    savedAt: number;
+    draft: Partial<Lesson>;
+  } | null>(null);
+
+  const saveSeqRef = useRef(0);
+  const autosaveTimerRef = useRef<number | null>(null);
+
   const [lessonDraft, setLessonDraft] = useState<Partial<Lesson>>({
     title: '',
     description: '',
@@ -152,6 +170,7 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
     setEditingModTitle(activeModule.title);
     setEditingModDesc(activeModule.description || '');
     setEditingModPrereq(activeModule.prerequisiteModuleId || '');
+    setEditingModMinutes(activeModule.estimatedMinutes ?? 0);
     setEditingModPublished(activeModule.isPublished);
   }, [activeModule?.id]);
 
@@ -164,8 +183,42 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
   );
 
   const selectedLesson = moduleLessons.find((l) => l.id === selectedLessonId);
+  const recoveryStorageKey = activeCourse
+    ? `cpa_lesson_recovery_v1_${activeCourse.id}_${selectedLesson?.id || 'new'}`
+    : '';
+
+  const readRecoveryBackup = useCallback(
+    (key: string): { savedAt: number; draft: Partial<Lesson> } | null => {
+      if (!key || typeof localStorage === 'undefined') return null;
+      try {
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as { savedAt?: number; draft?: Partial<Lesson> };
+        if (typeof parsed.savedAt === 'number' && parsed.draft && typeof parsed.draft === 'object') {
+          return { savedAt: parsed.savedAt, draft: parsed.draft };
+        }
+      } catch {
+        // ignore parse errors
+      }
+      return null;
+    },
+    []
+  );
+
+  const clearRecoveryBackup = useCallback((key: string) => {
+    if (!key || typeof localStorage === 'undefined') return;
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
     if (selectedLesson) {
       setLessonDraft({
         ...selectedLesson,
@@ -173,12 +226,166 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
         resources: selectedLesson.resources || [],
         interactiveData: selectedLesson.interactiveData || { instructions: '', questions: [] },
       });
+      setSaveStatus('idle');
+      setSaveErrorMsg('');
+      const backup = readRecoveryBackup(`cpa_lesson_recovery_v1_${activeCourse?.id}_${selectedLesson.id}`);
+      if (backup) {
+        const serverTs = selectedLesson.updatedAt ? Date.parse(selectedLesson.updatedAt) : 0;
+        const backupHtml = backup.draft.htmlContent || '';
+        const serverHtml = selectedLesson.htmlContent || selectedLesson.textContent || '';
+        if (
+          backup.savedAt > (Number.isFinite(serverTs) ? serverTs : 0) &&
+          (backupHtml !== serverHtml || (backup.draft.title || '') !== selectedLesson.title)
+        ) {
+          setRecoveryCandidate(backup);
+        } else {
+          setRecoveryCandidate(null);
+        }
+      } else {
+        setRecoveryCandidate(null);
+      }
+    } else {
+      setRecoveryCandidate(null);
     }
-  }, [selectedLesson?.id]);
+  }, [selectedLesson?.id, activeCourse?.id, readRecoveryBackup]);
+
+  // Protection contre la fermeture accidentelle si des modifications ne sont pas encore envoyées
+  useEffect(() => {
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (saveStatus === 'dirty' || saveStatus === 'saving') {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [saveStatus]);
+
+  const updateLessonDraft = useCallback(
+    (updater: (prev: Partial<Lesson>) => Partial<Lesson>) => {
+      setLessonDraft((prev) => {
+        const next = updater(prev);
+        if (recoveryStorageKey && typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(
+              recoveryStorageKey,
+              JSON.stringify({ savedAt: Date.now(), draft: next })
+            );
+          } catch {
+            // quota guard
+          }
+        }
+        return next;
+      });
+      setSaveStatus('dirty');
+      setSaveErrorMsg('');
+    },
+    [recoveryStorageKey]
+  );
+
+  const persistLesson = useCallback(
+    async (options?: { silent?: boolean; forceDraft?: boolean; draftOverride?: Partial<Lesson> }) => {
+      if (!activeCourse || !activeModule) {
+        if (!options?.silent) {
+          onFeedback({ ok: false, text: 'Créez ou sélectionnez un chapitre avant d’enregistrer une leçon.' });
+        }
+        return false;
+      }
+      const source = options?.draftOverride || lessonDraft;
+      if (!source.title?.trim()) {
+        if (!options?.silent) {
+          onFeedback({ ok: false, text: 'Le titre de la leçon est obligatoire.' });
+        }
+        return false;
+      }
+
+      const seq = ++saveSeqRef.current;
+      setSaveStatus('saving');
+      setSaveErrorMsg('');
+
+      const html = source.htmlContent || source.textContent || '';
+      const publishFlag = options?.forceDraft ? false : source.isPublished !== false;
+      const res = await onSaveLesson({
+        ...source,
+        id: selectedLesson?.id || source.id,
+        courseId: activeCourse.id,
+        moduleId: activeModule.id,
+        title: source.title.trim(),
+        contentType: (source.contentType as LessonContentType) || 'text',
+        htmlContent: html,
+        textContent: html,
+        isPublished: publishFlag,
+        status: publishFlag ? 'published' : 'draft',
+        videoProvider:
+          source.videoProvider || detectVideoProvider(source.videoUrl || source.videoStoragePath),
+        sortOrder: selectedLesson?.sortOrder ?? moduleLessons.length + 1,
+      });
+
+      if (seq !== saveSeqRef.current) {
+        return res.ok;
+      }
+
+      if (!res.ok) {
+        const errText = res.error || 'Échec de la synchronisation Supabase.';
+        setSaveStatus('error');
+        setSaveErrorMsg(errText);
+        if (!options?.silent) {
+          onFeedback({ ok: false, text: errText });
+        }
+        return false;
+      }
+
+      if (res.data?.id) {
+        setSelectedLessonId(res.data.id);
+      }
+      clearRecoveryBackup(recoveryStorageKey);
+      setRecoveryCandidate(null);
+      setSaveStatus('saved');
+      setLastSavedAt(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      if (!options?.silent) {
+        onFeedback({
+          ok: true,
+          text: options?.forceDraft
+            ? 'Brouillon de leçon enregistré dans Supabase.'
+            : 'Leçon enregistrée et synchronisée dans Supabase.',
+        });
+      }
+      return true;
+    },
+    [
+      activeCourse,
+      activeModule,
+      clearRecoveryBackup,
+      lessonDraft,
+      moduleLessons.length,
+      onFeedback,
+      onSaveLesson,
+      recoveryStorageKey,
+      selectedLesson?.id,
+      selectedLesson?.sortOrder,
+    ]
+  );
+
+  // Auto-sauvegarde intelligente après 1,8 s d'inactivité sur une leçon existante
+  useEffect(() => {
+    if (saveStatus !== 'dirty' || !selectedLesson?.id || !lessonDraft.title?.trim() || !activeModule) {
+      return;
+    }
+    autosaveTimerRef.current = window.setTimeout(() => {
+      autosaveTimerRef.current = null;
+      void persistLesson({ silent: true });
+    }, 1800);
+    return () => {
+      if (autosaveTimerRef.current !== null) {
+        window.clearTimeout(autosaveTimerRef.current);
+        autosaveTimerRef.current = null;
+      }
+    };
+  }, [saveStatus, selectedLesson?.id, lessonDraft, activeModule, persistLesson]);
 
   if (!activeCourse) {
     return (
-      <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center text-sm text-slate-600 dark:text-slate-300">
         Aucune formation attribuée à votre profil pour le moment. Contactez le Super Administrateur.
       </div>
     );
@@ -194,6 +401,9 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
 
   const handleResetNewLesson = () => {
     setSelectedLessonId('');
+    setSaveStatus('idle');
+    setSaveErrorMsg('');
+    setRecoveryCandidate(null);
     setLessonDraft({
       title: '',
       description: '',
@@ -215,34 +425,7 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
 
   const handleSaveLessonSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeModule) {
-      onFeedback({ ok: false, text: 'Créez ou sélectionnez un chapitre avant d’ajouter une leçon.' });
-      return;
-    }
-    if (!lessonDraft.title?.trim()) {
-      onFeedback({ ok: false, text: 'Le titre de la leçon est obligatoire.' });
-      return;
-    }
-    const html = lessonDraft.htmlContent || lessonDraft.textContent || '';
-    const res = await onSaveLesson({
-      ...lessonDraft,
-      id: selectedLesson?.id,
-      courseId: activeCourse.id,
-      moduleId: activeModule.id,
-      title: lessonDraft.title.trim(),
-      contentType: (lessonDraft.contentType as LessonContentType) || 'text',
-      htmlContent: html,
-      textContent: html,
-      videoProvider:
-        lessonDraft.videoProvider || detectVideoProvider(lessonDraft.videoUrl || lessonDraft.videoStoragePath),
-      sortOrder: selectedLesson?.sortOrder ?? moduleLessons.length + 1,
-    });
-    if (!res.ok) {
-      onFeedback({ ok: false, text: res.error || 'Échec de l’enregistrement de la leçon.' });
-      return;
-    }
-    if (res.data?.id) setSelectedLessonId(res.data.id);
-    onFeedback({ ok: true, text: 'Leçon enregistrée et synchronisée dans Supabase.' });
+    await persistLesson({ silent: false });
   };
 
   const handleUploadLessonFile = async (
@@ -801,6 +984,7 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                         ...activeModule,
                         title: editingModTitle.trim() || activeModule.title,
                         description: editingModDesc,
+                        estimatedMinutes: Math.max(0, Number(editingModMinutes) || 0),
                         prerequisiteModuleId: editingModPrereq || undefined,
                         isPublished: editingModPublished,
                       });
@@ -810,19 +994,29 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                           : { ok: false, text: res.error || 'Échec mise à jour chapitre.' }
                       );
                     }}
-                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
                   >
                     Mettre à jour le chapitre
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                  <div>
-                    <label className="block font-medium text-slate-600 mb-1">Titre</label>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                  <div className="md:col-span-2">
+                    <label className="block font-medium text-slate-600 mb-1">Titre du chapitre</label>
                     <input
                       value={editingModTitle}
                       onChange={(e) => setEditingModTitle(e.target.value)}
                       className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-600 mb-1">Durée estimée (min)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={editingModMinutes}
+                      onChange={(e) => setEditingModMinutes(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 tabular-nums"
                     />
                   </div>
                   <div>
@@ -842,23 +1036,23 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                         ))}
                     </select>
                   </div>
-                  <div className="flex items-end pb-1">
-                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={editingModPublished}
-                        onChange={(e) => setEditingModPublished(e.target.checked)}
-                      />
-                      Chapitre visible pour les étudiants
-                    </label>
-                  </div>
                 </div>
-                <input
-                  value={editingModDesc}
-                  onChange={(e) => setEditingModDesc(e.target.value)}
-                  placeholder="Résumé ou objectifs du chapitre..."
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
-                />
+                <div className="flex flex-wrap items-center gap-3">
+                  <input
+                    value={editingModDesc}
+                    onChange={(e) => setEditingModDesc(e.target.value)}
+                    placeholder="Résumé ou objectifs du chapitre..."
+                    className="flex-1 min-w-[220px] rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+                  />
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={editingModPublished}
+                      onChange={(e) => setEditingModPublished(e.target.checked)}
+                    />
+                    Chapitre visible pour les étudiants
+                  </label>
+                </div>
               </div>
             )}
 
@@ -867,20 +1061,95 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
               onSubmit={handleSaveLessonSubmit}
               className="rounded-xl border border-slate-200 bg-white p-6 space-y-5"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-lg font-bold text-slate-900">
-                  {selectedLesson ? `Éditer la leçon : ${selectedLesson.title}` : 'Créer une nouvelle leçon'}
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  <h2 className="font-display text-lg font-bold text-slate-900">
+                    {selectedLesson ? `Éditer la leçon : ${selectedLesson.title}` : 'Créer une nouvelle leçon'}
+                  </h2>
+                  <div className="flex flex-wrap items-center gap-2 text-xs" aria-live="polite">
+                    {saveStatus === 'saving' && (
+                      <span className="inline-flex items-center gap-1.5 text-blue-700 font-medium">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Enregistrement en cours…
+                      </span>
+                    )}
+                    {saveStatus === 'saved' && (
+                      <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Enregistré{lastSavedAt ? ` à ${lastSavedAt}` : ''}
+                      </span>
+                    )}
+                    {saveStatus === 'dirty' && (
+                      <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
+                        <Clock className="w-3.5 h-3.5" />
+                        {selectedLesson
+                          ? 'Modifications non enregistrées (sauvegarde auto imminente)…'
+                          : 'Brouillon non encore enregistré dans Supabase'}
+                      </span>
+                    )}
+                    {saveStatus === 'error' && (
+                      <span className="inline-flex items-center gap-1.5 text-rose-700 font-medium">
+                        <AlertCircle className="w-3.5 h-3.5" />
+                        {saveErrorMsg || 'Erreur de synchronisation'}
+                        <button
+                          type="button"
+                          onClick={() => void persistLesson({ silent: false })}
+                          className="underline font-semibold ml-1"
+                        >
+                          Réessayer
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
                 {selectedLesson && (
                   <button
                     type="button"
                     onClick={handleResetNewLesson}
-                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
                   >
                     + Nouvelle leçon
                   </button>
                 )}
               </div>
+
+              {recoveryCandidate && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+                  <span>
+                    Une copie locale de secours (
+                    {new Date(recoveryCandidate.savedAt).toLocaleTimeString('fr-FR', {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                    ) plus récente que la version serveur a été détectée.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLessonDraft(recoveryCandidate.draft);
+                        setSaveStatus('dirty');
+                        setRecoveryCandidate(null);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md bg-amber-700 px-2.5 py-1 font-semibold text-white hover:bg-amber-800"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      Restaurer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearRecoveryBackup(recoveryStorageKey);
+                        setRecoveryCandidate(null);
+                      }}
+                      className="rounded-md border border-amber-400 px-2.5 py-1 font-medium hover:bg-amber-100"
+                    >
+                      Ignorer
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div className="md:col-span-2">
@@ -888,7 +1157,7 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                   <input
                     required
                     value={lessonDraft.title || ''}
-                    onChange={(e) => setLessonDraft((d) => ({ ...d, title: e.target.value }))}
+                    onChange={(e) => updateLessonDraft((d) => ({ ...d, title: e.target.value }))}
                     placeholder="Ex: Maîtriser les tableaux de bord opérationnels"
                     className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                   />
@@ -898,7 +1167,7 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                   <select
                     value={lessonDraft.contentType || 'text'}
                     onChange={(e) =>
-                      setLessonDraft((d) => ({ ...d, contentType: e.target.value as LessonContentType }))
+                      updateLessonDraft((d) => ({ ...d, contentType: e.target.value as LessonContentType }))
                     }
                     className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
@@ -1090,9 +1359,10 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                 </label>
                 <RichTextEditor
                   value={lessonDraft.htmlContent || lessonDraft.textContent || ''}
-                  onChange={(html) => setLessonDraft((d) => ({ ...d, htmlContent: html, textContent: html }))}
+                  onChange={(html) => updateLessonDraft((d) => ({ ...d, htmlContent: html, textContent: html }))}
                   mediaAssets={mediaAssets}
                   courseId={activeCourse.id}
+                  onForceSave={() => void persistLesson({ silent: false })}
                 />
               </div>
 
@@ -1288,11 +1558,20 @@ export const InstructorCourseEditor: React.FC<InstructorCourseEditorProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center justify-end gap-3 pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={uploadingAsset || saveStatus === 'saving'}
+                  onClick={() => void persistLesson({ silent: false, forceDraft: true })}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  Enregistrer en brouillon
+                </button>
                 <button
                   type="submit"
-                  disabled={uploadingAsset}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800"
+                  disabled={uploadingAsset || saveStatus === 'saving'}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-5 py-2.5 text-xs font-semibold text-white hover:bg-blue-800 disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   {selectedLesson ? 'Enregistrer la leçon' : 'Créer et publier la leçon'}

@@ -67,7 +67,7 @@ import {
   validateCourseForPublishing,
   validateCourseWorkflowTransition,
 } from './domainRules';
-import { sanitizeRichHtml } from './htmlSanitizer';
+import { sanitizeRichHtml, stripHtmlToText } from './htmlSanitizer';
 import {
   inferAssetTypeFromFile,
   removeAssetFromBucket,
@@ -473,6 +473,8 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const activeUserRef = useRef<UserAccount | null>(null);
   const refreshTimerRef = useRef<number | null>(null);
   const isFlushingQueueRef = useRef(false);
+  const refreshInFlightRef = useRef<Promise<void> | null>(null);
+  const queuedRefreshReasonRef = useRef<string | null>(null);
 
   // Purge systématique des anciennes clés localStorage v8/démo au démarrage
   useEffect(() => {
@@ -626,7 +628,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return mappedUser;
   }, []);
 
-  const refreshAllData = useCallback(async (_reason = 'manual') => {
+  const refreshAllData = useCallback(async (_reason = 'manual'): Promise<void> => {
     const client = getSupabaseClient();
     if (!client) return;
 
@@ -636,10 +638,17 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    setSyncStatus('syncing');
-    const actor = activeUserRef.current;
-    const isAdminOrSuper = actor?.role === 'super_admin' || actor?.role === 'admin';
-    const isAuthenticated = Boolean(actor);
+    if (refreshInFlightRef.current) {
+      queuedRefreshReasonRef.current = _reason;
+      return refreshInFlightRef.current;
+    }
+
+    const executeRefresh = async () => {
+      setSyncStatus('syncing');
+      const actor = activeUserRef.current;
+      const isSuperAdmin = actor?.role === 'super_admin';
+      const isAdminOrSuper = isSuperAdmin || actor?.role === 'admin';
+      const isAuthenticated = Boolean(actor);
 
     try {
       const [
@@ -733,12 +742,23 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const scopedError = scopedResults
         ?.slice(0, 10)
         .map((r) => r.error)
-        .find(Boolean);
-      const adminError = adminResults
-        ?.slice(0, 9)
-        .map((r) => r.error)
-        .find(Boolean);
-      const detectedError = firstCoreError?.res.error || scopedError || adminError || ignoreAdditiveMissing(courseModalitiesRes.error);
+        .find((err) => {
+          if (!err) return false;
+          // Pour un rôle non-super_admin, une table hors périmètre filtrée par RLS ne doit pas bloquer l'interface
+          if (!isSuperAdmin && err.code === '42501') return false;
+          return true;
+        });
+      const adminError = isSuperAdmin
+        ? adminResults
+            ?.slice(0, 9)
+            .map((r) => r.error)
+            .find(Boolean)
+        : undefined;
+      const detectedError =
+        firstCoreError?.res.error ||
+        scopedError ||
+        adminError ||
+        ignoreAdditiveMissing(courseModalitiesRes.error);
 
       const resourcesByLesson = new Map<string, Lesson['resources']>();
       for (const row of lessonResourcesRes.data ?? []) {
@@ -1020,13 +1040,25 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setSyncStatus('synced');
         setLastSyncedAt(new Date().toISOString());
       }
-    } catch (err) {
-      const parsedErr = parseSupabaseError(err);
-      setLastSyncError(parsedErr.userMessage);
-      setSyncStatus(isBrowserOnline() ? 'error' : 'offline');
-    } finally {
-      setIsInitialLoading(false);
-    }
+      } catch (err) {
+        const parsedErr = parseSupabaseError(err);
+        setLastSyncError(parsedErr.userMessage);
+        setSyncStatus(isBrowserOnline() ? 'error' : 'offline');
+      } finally {
+        setIsInitialLoading(false);
+      }
+    };
+
+    const runPromise = executeRefresh().finally(() => {
+      refreshInFlightRef.current = null;
+      const nextReason = queuedRefreshReasonRef.current;
+      queuedRefreshReasonRef.current = null;
+      if (nextReason) {
+        void refreshAllData(nextReason);
+      }
+    });
+    refreshInFlightRef.current = runPromise;
+    return runPromise;
   }, []);
 
   const scheduleDebouncedRefresh = useCallback(
@@ -1837,6 +1869,25 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!isBrowserOnline()) {
       return { ok: false, error: 'Action bloquée hors ligne : une connexion Supabase active est requise.' };
     }
+    const { data: rpcRes, error: rpcErr } = await client.rpc('enroll_student_in_course', {
+      p_course_id: courseId,
+      p_payment_plan: paymentPlan,
+      p_discount_code: discount?.code ?? null,
+      p_chosen_modality: chosenModality ?? null,
+      p_session_id: isUuid(sessionId) ? sessionId : null,
+    });
+
+    if (!rpcErr && rpcRes && typeof rpcRes === 'object') {
+      const parsedRpc = rpcRes as { ok?: boolean; enrollmentId?: string; error?: string };
+      if (parsedRpc.ok && parsedRpc.enrollmentId) {
+        await refreshAllData('existing-student-enrolled');
+        return { ok: true, enrollmentId: parsedRpc.enrollmentId };
+      }
+      if (parsedRpc.ok === false && parsedRpc.error) {
+        return { ok: false, error: parsedRpc.error };
+      }
+    }
+
     const { error } = await client.from('enrollments').insert({
       id: enrollmentId,
       student_id: currentStudent.id,
@@ -2942,9 +2993,13 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const client = getSupabaseClient();
     if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
     if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-    for (const [id, sortOrder] of orderMap.entries()) {
-      await client.from('course_modules').update({ sort_order: sortOrder }).eq('id', id);
-    }
+    const results = await Promise.all(
+      Array.from(orderMap.entries()).map(([id, sortOrder]) =>
+        client.from('course_modules').update({ sort_order: sortOrder }).eq('id', id)
+      )
+    );
+    const failed = results.find((r) => r.error)?.error;
+    if (failed) return { ok: false, error: parseSupabaseError(failed).userMessage };
     await refreshAllData('modules-reordered');
     return { ok: true };
   };
@@ -2963,8 +3018,14 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const existing = lesInput.id ? db.lessons.find((l) => l.id === lesInput.id) : undefined;
     const nextOrder = db.lessons.filter((l) => l.moduleId === lesInput.moduleId).length + 1;
     const safeHtml = lesInput.htmlContent !== undefined ? sanitizeRichHtml(lesInput.htmlContent) : existing?.htmlContent;
+    const fallbackText = safeHtml ? stripHtmlToText(safeHtml) : '';
     const les: Lesson = existing
-      ? { ...existing, ...lesInput, htmlContent: safeHtml }
+      ? {
+          ...existing,
+          ...lesInput,
+          htmlContent: safeHtml,
+          textContent: lesInput.textContent !== undefined ? lesInput.textContent : existing.textContent || fallbackText,
+        }
       : {
           id: isUuid(lesInput.id) ? lesInput.id! : makeId('les'),
           moduleId: lesInput.moduleId,
@@ -2980,7 +3041,7 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           thumbnailUrl: lesInput.thumbnailUrl,
           transcript: lesInput.transcript,
           minWatchPercent: lesInput.minWatchPercent ?? 80,
-          textContent: lesInput.textContent || '',
+          textContent: lesInput.textContent || fallbackText,
           htmlContent: safeHtml,
           interactiveData: lesInput.interactiveData,
           durationMinutes: lesInput.durationMinutes || 20,
@@ -3028,10 +3089,13 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (error || !row) return { ok: false, error: parseSupabaseError(error).userMessage };
 
     // Synchroniser les ressources attachées
-    if (les.resources) {
-      await client.from('lesson_resources').delete().eq('lesson_id', les.id);
+    if (lesInput.resources !== undefined) {
+      const { error: delResErr } = await client.from('lesson_resources').delete().eq('lesson_id', les.id);
+      if (delResErr) {
+        return { ok: false, error: parseSupabaseError(delResErr).userMessage };
+      }
       if (les.resources.length > 0) {
-        await client.from('lesson_resources').insert(
+        const { error: insResErr } = await client.from('lesson_resources').insert(
           les.resources.map((res) => ({
             id: isUuid(res.id) ? res.id : makeId('res'),
             lesson_id: les.id,
@@ -3044,6 +3108,9 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             is_downloadable: res.isDownloadable,
           }))
         );
+        if (insResErr) {
+          return { ok: false, error: parseSupabaseError(insResErr).userMessage };
+        }
       }
     }
 
@@ -3056,9 +3123,13 @@ export const CpaProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const client = getSupabaseClient();
     if (!client) return { ok: false, error: SUPABASE_CONFIG_ERROR };
     if (!isBrowserOnline()) return { ok: false, error: 'Action bloquée hors ligne.' };
-    for (const [id, sortOrder] of orderMap.entries()) {
-      await client.from('lessons').update({ sort_order: sortOrder }).eq('id', id);
-    }
+    const results = await Promise.all(
+      Array.from(orderMap.entries()).map(([id, sortOrder]) =>
+        client.from('lessons').update({ sort_order: sortOrder }).eq('id', id)
+      )
+    );
+    const failed = results.find((r) => r.error)?.error;
+    if (failed) return { ok: false, error: parseSupabaseError(failed).userMessage };
     await refreshAllData('lessons-reordered');
     return { ok: true };
   };

@@ -89,7 +89,8 @@ export function parseSupabaseError(error: unknown, fallback = 'Erreur lors de la
   if (code === '42501' || msg.toLowerCase().includes('permission denied') || errObj.status === 401) {
     return {
       code: '42501',
-      userMessage: 'Accès refusé par Supabase (droits ou politique RLS manquants). Exécutez les migrations SQL 005 et 006.',
+      userMessage:
+        'Accès refusé par Supabase (droits GRANT ou politique RLS manquants). Exécutez la migration non destructive 009 (et 005/006 si non appliquées).',
       technicalHint: msg,
       isPermissionOrSchemaError: true,
     };
@@ -97,7 +98,7 @@ export function parseSupabaseError(error: unknown, fallback = 'Erreur lors de la
   if (code === '42P17' || msg.toLowerCase().includes('infinite recursion')) {
     return {
       code: '42P17',
-      userMessage: 'Récursion infinie détectée dans les règles RLS Supabase. Appliquez la migration SQL 005.',
+      userMessage: 'Récursion infinie détectée dans les règles RLS Supabase. Appliquez la migration SQL 009 (ou 005).',
       technicalHint: msg,
       isPermissionOrSchemaError: true,
     };
@@ -105,7 +106,7 @@ export function parseSupabaseError(error: unknown, fallback = 'Erreur lors de la
   if (code === 'PGRST205' || msg.toLowerCase().includes('could not find the table')) {
     return {
       code: 'PGRST205',
-      userMessage: 'Une table requise est absente du schéma Supabase. Appliquez les migrations SQL 005 et 006.',
+      userMessage: 'Une table requise est absente du schéma Supabase. Appliquez les migrations SQL 005, 006 et 009.',
       technicalHint: msg,
       isPermissionOrSchemaError: true,
     };

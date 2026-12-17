@@ -31,8 +31,10 @@ import {
   validateCourseWorkflowTransition,
 } from './domainRules';
 import {
+  cleanPastedHtml,
   estimateReadingMinutes,
   plainTextToHtml,
+  sanitizeCssStyle,
   sanitizeRichHtml,
   stripHtmlToText,
 } from './htmlSanitizer';
@@ -936,4 +938,49 @@ test('formatSupabaseAuthError distinguishes disabled email provider, unconfirmed
     'Identifiants Super Administrateur invalides.'
   );
 });
+
+test('sanitizeCssStyle and sanitizeRichHtml allow safe Word styles while blocking CSS XSS vectors', () => {
+  const safeStyle = sanitizeCssStyle('color: #1d4ed8; text-align: center; font-size: 18px; line-height: 1.5; mso-bidi-font-weight: bold');
+  assert.equal(safeStyle.includes('color: #1d4ed8'), true);
+  assert.equal(safeStyle.includes('text-align: center'), true);
+  assert.equal(safeStyle.includes('font-size: 18px'), true);
+  assert.equal(safeStyle.includes('line-height: 1.5'), true);
+  assert.equal(safeStyle.includes('mso-'), false);
+
+  assert.equal(sanitizeCssStyle('background: url(javascript:alert(1))'), '');
+  assert.equal(sanitizeCssStyle('width: expression(alert(1))'), '');
+  assert.equal(sanitizeCssStyle('position: fixed; z-index: 9999; color: red'), 'color: red');
+
+  const clean = sanitizeRichHtml(
+    '<h1 style="text-align: center; color: #0f172a">Chapitre 1</h1><p style="line-height: 1.75; background-image: url(https://evil.test)">Texte avec <u>soulignement</u> et <s>barré</s>.</p>'
+  );
+  assert.equal(clean.includes('<h1 style="text-align: center; color: #0f172a">Chapitre 1</h1>'), true);
+  assert.equal(clean.includes('background-image'), false);
+  assert.equal(clean.includes('<u>soulignement</u>'), true);
+  assert.equal(clean.includes('<s>barré</s>'), true);
+});
+
+test('cleanPastedHtml removes Google Docs sticky-bold wrapper and Word clutter while keeping intentional bold', () => {
+  const googleDocsHtml =
+    '<b id="docs-internal-guid-abc123" style="font-weight:normal;"><p dir="ltr" style="line-height:1.5;margin-top:0pt;margin-bottom:0pt;">Bonjour le monde, ceci est un <strong>mot clé</strong> important.</p></b>';
+  const cleanedGdocs = cleanPastedHtml(googleDocsHtml, 'clean');
+  assert.equal(cleanedGdocs.includes('docs-internal-guid'), false);
+  assert.equal(cleanedGdocs.startsWith('<b'), false);
+  assert.equal(cleanedGdocs.includes('<strong>mot clé</strong>'), true);
+  assert.equal(cleanedGdocs.includes('Bonjour le monde'), true);
+
+  const wordHtml =
+    '<!--[if gte mso 9]><xml><w:WordDocument></w:WordDocument></xml><![endif]--><p class="MsoNormal" style="mso-margin-top-alt:auto; color: #1d4ed8">Paragraphe Word<o:p></o:p></p>';
+  const cleanedWord = cleanPastedHtml(wordHtml, 'clean');
+  assert.equal(cleanedWord.includes('MsoNormal'), false);
+  assert.equal(cleanedWord.includes('mso-'), false);
+  assert.equal(cleanedWord.includes('<o:p>'), false);
+  assert.equal(cleanedWord.includes('color: #1d4ed8'), true);
+
+  const plainPasted = cleanPastedHtml('<p><strong>Tout en gras</strong><br>Deuxième ligne</p>', 'plain');
+  assert.equal(plainPasted.includes('<strong'), false);
+  assert.equal(/<b(\s|>)/i.test(plainPasted), false);
+  assert.equal(plainPasted.includes('Tout en gras'), true);
+});
+
 
